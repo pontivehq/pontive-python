@@ -8,7 +8,14 @@
     ".": {
       "package-name": "pontive",
       "changelog-path": "CHANGELOG.md",
-      "extra-files": ["src/pontive/_version.py"]
+      "extra-files": [
+        "src/pontive/_version.py",
+        {
+          "type": "toml",
+          "path": "uv.lock",
+          "jsonpath": "$.package[?(@.name.value=='pontive')].version"
+        }
+      ]
     }
   }
 }
