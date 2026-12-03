@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/pontivehq/pontive-python/compare/v0.1.0...v0.2.0) (2026-12-03)
+
+
+### Features
+
+* **management:** the management API client, generated from the API's OpenAPI documents ([cf139c6](https://github.com/pontivehq/pontive-python/commit/cf139c6a3842061b4c156c7adfeafcbd29adc13f))
+
+
+### Bug Fixes
+
+* **management:** the signed-in user's routes are called on the instance's auth domain ([1671319](https://github.com/pontivehq/pontive-python/commit/167131935807ea6bd834ce514fce9cecf5c4ffff))
+
+
+### Documentation
+
+* the TypeScript SDK is @pontive/server ([d80c725](https://github.com/pontivehq/pontive-python/commit/d80c725f9ae5650a2ac17cba454b5d402747a7ae))
+
 ## 0.1.0 (2026-12-03)
 
 
