@@ -1,0 +1,64 @@
+name: ci
+
+# Lint, type check and the tests on every supported Python. One job, so the
+# required status check is exactly `check`.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.10
+            3.11
+            3.12
+            3.13
+
+      - name: Install uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.12
+
+      - name: Install
+        run: uv sync --locked --python 3.13
+
+      - name: Format
+        run: uv run --locked ruff format --check src tests examples
+
+      - name: Lint
+        run: uv run --locked ruff check src tests examples
+
+      - name: Type check
+        run: uv run --locked mypy
+
+      - name: Tests on Python 3.10 to 3.13
+        run: |
+          for version in 3.10 3.11 3.12 3.13; do
+            echo "::group::Python $version"
+            UV_PROJECT_ENVIRONMENT=".venv-$version" uv run --locked --python "$version" pytest -q
+            echo "::endgroup::"
+          done
+
+      - name: Build
+        run: |
+          uv build
+          python - <<'PY'
+          import pathlib, zipfile
+          wheel = next(pathlib.Path("dist").glob("pontive-*.whl"))
+          names = zipfile.ZipFile(wheel).namelist()
+          assert "pontive/py.typed" in names, names
+          assert not any(n.startswith("tests/") for n in names), names
+          print(wheel.name, len(names), "files")
+          PY

@@ -1,0 +1,3 @@
+# The SDK verifies tokens and holds sessions for every app that installs it,
+# so every change needs an owner's review.
+* @msoltany

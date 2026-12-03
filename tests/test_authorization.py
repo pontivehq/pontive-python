@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from pontive import (
+    AuthorizationClient,
+    AuthorizationError,
+    CheckItem,
+    ClientCredentials,
+    ListingTooLargeError,
+    Principal,
+    PrincipalActor,
+    ResourceRef,
+    management_audience,
+)
+from pontive.authorization import authz_url_for
+from tests.issuer import ISSUER, MockIssuer
+
+AUTHZ = "https://authz.us.pontive.test/access/v1"
+
+
+def principal(**kw: Any) -> Principal:
+    base: dict[str, Any] = {
+        "sub": "usr_1",
+        "kind": "user",
+        "client_id": "app_1",
+        "roles": (),
+        "permissions": (),
+        "scopes": ("docs:read",),
+        "token": "the.access.token",
+        "claims": {},
+    }
+    base.update(kw)
+    return Principal(**base)
+
+
+DELEGATED = principal(is_delegated=True, actor=PrincipalActor("agt_1", "agent"))
+
+
+class Authz:
+    def __init__(self, answer: Callable[[str, Any], httpx.Response]) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, Any, httpx.Request]] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        self.calls.append((request.url.path, body, request))
+        return self.answer(request.url.path, body)
+
+
+def client(authz: Authz, **kw: Any) -> AuthorizationClient:
+    transport = httpx.MockTransport(authz.handler)
+    kw.setdefault("management_url", "https://api.us.pontive.test")
+    kw.setdefault("credential", "sk_test")
+    return AuthorizationClient(
+        **kw, http_client=httpx.Client(transport=transport), async_http_client=httpx.AsyncClient(transport=transport)
+    )
+
+
+def allow(path: str, body: Any) -> httpx.Response:
+    if path.endswith("/evaluations"):
+        return httpx.Response(200, json={"evaluations": [{"decision": True} for _ in body["evaluations"]]})
+    return httpx.Response(200, json={"decision": True})
+
+
+class TestCheck:
+    def test_undelegated_by_subject(self) -> None:
+        authz = Authz(allow)
+        assert client(authz).check(principal(), "doc:read", ResourceRef("doc", "doc_1"))
+        _, body, request = authz.calls[0]
+        assert str(request.url) == f"{AUTHZ}/evaluation"
+        assert request.headers["authorization"] == "Bearer sk_test"
+        assert body == {
+            "subject": {"type": "user", "id": "usr_1"},
+            "action": {"name": "doc:read"},
+            "resource": {"type": "doc", "id": "doc_1"},
+        }
+
+    async def test_delegated_by_token_never_names_the_user(self) -> None:
+        authz = Authz(
+            lambda p, b: httpx.Response(200, json={"decision": True, "context": {"principal": {"scope": "docs:read"}}})
+        )
+        assert await client(authz).acheck(DELEGATED, "doc:read", ResourceRef("doc", "d"), scopes=["docs:read"])
+        body = authz.calls[0][1]
+        assert body["subject"] == {"type": "token", "id": "the.access.token"}
+        assert "usr_1" not in json.dumps(body)
+        assert "the.access.token" not in str(authz.calls[0][2].url)
+
+    def test_hosts(self) -> None:
+        assert authz_url_for("https://api.us.pontive.com/v1") == "https://authz.us.pontive.com"
+        assert authz_url_for("https://api.us.pontive.com/mgmt/v1/") == "https://authz.us.pontive.com"
+        assert authz_url_for("http://localhost:8080/v1") == "http://localhost:8080"
+        authz = Authz(allow)
+        client(authz, authz_url="https://pdp.test/").check(principal(), "p", ResourceRef("doc", "d"))
+        assert str(authz.calls[0][2].url) == "https://pdp.test/access/v1/evaluation"
+        assert management_audience("https://api.us.pontive.com/v1/") == "https://api.us.pontive.com"
+
+    def test_denial_and_scopes(self) -> None:
+        deny = Authz(lambda p, b: httpx.Response(200, json={"decision": False}))
+        assert not client(deny).check(principal(), "p", ResourceRef("doc", "d"))
+        # Held to the scopes Pontive echoes for a delegated check, not the verified token's own.
+        echo = Authz(
+            lambda p, b: httpx.Response(200, json={"decision": True, "context": {"principal": {"scope": "x"}}})
+        )
+        assert not client(echo).check(DELEGATED, "p", ResourceRef("doc", "d"), scopes=["docs:read"])
+        assert client(Authz(allow)).check(principal(), "p", ResourceRef("doc", "d"), scopes=["docs:read"])
+        assert not client(Authz(allow)).check(principal(), "p", ResourceRef("doc", "d"), scopes=["docs:write"])
+
+    @pytest.mark.parametrize(
+        ("status", "body", "code"),
+        [
+            (400, {"error": {"code": "invalid_token", "message": "expired"}}, "invalid_token"),
+            (403, {"error": "forbidden", "error_description": "no"}, "forbidden"),
+            (403, {"code": "missing_permission", "message": "m"}, "missing_permission"),
+            (502, None, None),
+        ],
+    )
+    def test_refusals_raise(self, status: int, body: Any, code: str | None) -> None:
+        authz = Authz(lambda p, b: httpx.Response(status, json=body) if body else httpx.Response(status, text="x"))
+        with pytest.raises(AuthorizationError) as err:
+            client(authz).check(principal(), "p", ResourceRef("doc", "d"))
+        assert (err.value.status, err.value.code) == (status, code)
+
+    def test_client_credentials_exchanged_once(self, issuer: MockIssuer) -> None:
+        def token(form: dict[str, str], request: httpx.Request) -> httpx.Response:
+            assert form["resource"] == "https://api.us.pontive.test"
+            return httpx.Response(200, json={"access_token": "mgmt", "expires_in": 3600})
+
+        issuer.token_handler = token
+        authz = Authz(allow)
+
+        def route(request: httpx.Request) -> httpx.Response:
+            return issuer.handler(request) if str(request.url).startswith(ISSUER) else authz.handler(request)
+
+        transport = httpx.MockTransport(route)
+        c = AuthorizationClient(
+            management_url="https://api.us.pontive.test/v1",
+            issuer=ISSUER + "/",
+            credential=ClientCredentials("svc_1", "s"),
+            http_client=httpx.Client(transport=transport),
+        )
+        c.check(principal(), "p", ResourceRef("doc", "d"))
+        c.check(principal(), "p", ResourceRef("doc", "d"))
+        assert issuer.count("/oauth2/token") == 1
+        assert authz.calls[1][2].headers["authorization"] == "Bearer mgmt"
+
+    async def test_credential_functions(self) -> None:
+        authz = Authz(allow)
+
+        async def fetch() -> str:
+            return "async-token"
+
+        await client(authz, credential=fetch).acheck(principal(), "p", ResourceRef("doc", "d"))
+        assert authz.calls[0][2].headers["authorization"] == "Bearer async-token"
+        client(authz, credential=lambda: "sync-token").check(principal(), "p", ResourceRef("doc", "d"))
+        assert authz.calls[1][2].headers["authorization"] == "Bearer sync-token"
+
+
+class TestBatch:
+    def test_chunks_of_100_in_order(self) -> None:
+        authz = Authz(
+            lambda p, b: httpx.Response(
+                200, json={"evaluations": [{"decision": e["resource"]["id"].endswith("0")} for e in b["evaluations"]]}
+            )
+        )
+        items = [CheckItem("p", ResourceRef("doc", f"d{i}")) for i in range(150)]
+        answers = client(authz).check_batch(DELEGATED, items)
+        assert len(authz.calls) == 2
+        assert len(authz.calls[0][1]["evaluations"]) == 100
+        assert authz.calls[0][1]["options"] == {"evaluations_semantic": "execute_all"}
+        assert answers == [i % 10 == 0 for i in range(150)]
+        assert client(authz).check_batch(DELEGATED, []) == []
+        assert len(authz.calls) == 2
+
+    def test_refuses_a_short_answer(self) -> None:
+        authz = Authz(lambda p, b: httpx.Response(200, json={"evaluations": []}))
+        with pytest.raises(AuthorizationError, match="0 of 1"):
+            client(authz).check_batch(principal(), [CheckItem("p", ResourceRef("doc", "d"))])
+
+
+def listing(
+    ids: list[str], next_token: str | None = None, total: int | None = None, via: set[str] | None = None
+) -> httpx.Response:
+    page: dict[str, Any] = {}
+    if next_token:
+        page["next_token"] = next_token
+    if total is not None:
+        page["total"] = total
+    results = [
+        {
+            "type": "doc",
+            "id": i,
+            "properties": {"name": i.upper(), "roles": ["viewer"], "via_descendant": i in (via or set())},
+        }
+        for i in ids
+    ]
+    return httpx.Response(200, json={"results": results, "page": page})
+
+
+class TestList:
+    def test_lists_by_token_with_context(self) -> None:
+        authz = Authz(lambda p, b: listing(["d1", "d2"], "n1", 2))
+        page = client(authz).list_accessible(
+            DELEGATED, resource_type="doc", permission="doc:read", organization_id="org_1", limit=10, page_token="p0"
+        )
+        assert [r["id"] for r in page.data] == ["d1", "d2"]
+        assert page.data[0]["name"] == "D1" and page.data[0]["resource_type"] == "doc"
+        assert (page.next_page_token, page.total) == ("n1", 2)
+        body = authz.calls[0][1]
+        assert body == {
+            "subject": {"type": "token", "id": "the.access.token"},
+            "action": {"name": "doc:read"},
+            "resource": {"type": "doc"},
+            "context": {"organization_id": "org_1"},
+            "page": {"token": "p0", "limit": 10},
+        }
+
+    def test_delegated_needs_a_permission_and_scopes_short_circuit(self) -> None:
+        authz = Authz(allow)
+        with pytest.raises(AuthorizationError) as err:
+            client(authz).list_accessible(DELEGATED, resource_type="doc")
+        assert err.value.code == "delegated_permission_required"
+        assert client(authz).list_accessible(principal(), resource_type="doc", scopes=["docs:write"]).data == []
+        assert authz.calls == []
+
+
+class TestFilter:
+    def test_batch_below_the_threshold(self) -> None:
+        authz = Authz(
+            lambda p, b: httpx.Response(
+                200, json={"evaluations": [{"decision": e["resource"]["id"] != "b"} for e in b["evaluations"]]}
+            )
+        )
+        chunks: list[dict[str, Any]] = [
+            {"doc": "a", "n": 1},
+            {"doc": "b", "n": 2},
+            {"doc": "a", "n": 3},
+            {"doc": None, "n": 4},
+        ]
+        kept = client(authz).filter_accessible(
+            principal(), chunks, lambda c: c["doc"], resource_type="doc", permission="doc:read"
+        )
+        assert [c["n"] for c in kept] == [1, 3]
+        assert len(authz.calls[0][1]["evaluations"]) == 2
+
+    async def test_lists_above_the_threshold_and_drops_ancestors(self) -> None:
+        pages = {None: listing(["a", "b"], "t2", via={"b"}), "t2": listing(["c"])}
+        authz = Authz(lambda p, b: pages[b.get("page", {}).get("token")])
+        items = ["a", "b", "c", "d"]
+        kept = await client(authz).afilter_accessible(
+            principal(), items, lambda i: i, resource_type="doc", permission="doc:read", threshold=0
+        )
+        assert kept == ["a", "c"]
+        assert len(authz.calls) == 2
+
+    def test_gives_up_past_max_listed(self) -> None:
+        authz = Authz(lambda p, b: listing(["a"], "n", total=20_000))
+        with pytest.raises(ListingTooLargeError):
+            client(authz).filter_accessible(
+                principal(), ["a"], lambda i: i, resource_type="doc", permission="p", threshold=0
+            )
+        endless = Authz(lambda p, b: listing(["a", "b"], "n"))
+        with pytest.raises(ListingTooLargeError):
+            client(endless).filter_accessible(
+                principal(), ["a"], lambda i: i, resource_type="doc", permission="p", threshold=0, max_listed=5
+            )
+
+    def test_infinite_threshold_always_checks(self) -> None:
+        authz = Authz(allow)
+        ids = [str(i) for i in range(250)]
+        kept = client(authz).filter_accessible(
+            principal(), ids, lambda i: i, resource_type="doc", permission="p", threshold=math.inf
+        )
+        assert kept == ids and len(authz.calls) == 3
+
+    def test_needs_type_and_permission(self) -> None:
+        with pytest.raises(ValueError, match="permission"):
+            client(Authz(allow)).filter_accessible(principal(), ["a"], lambda i: i, resource_type="doc", permission="")
