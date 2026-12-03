@@ -3514,7 +3514,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/cancel", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/cancel", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def change_contract_package(
         self,
@@ -3538,7 +3538,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def check_entitlement(
         self,
@@ -3588,7 +3588,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", self._core.request(Request("POST", "api", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/confirm", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("POST", "auth", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/confirm", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def create_checkout_session(
         self,
@@ -3612,7 +3612,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("POST", "api", "/v1/me/billing/checkout-sessions", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", self._core.request(Request("POST", "auth", "/v1/me/billing/checkout-sessions", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def create_payment_method_session(
         self,
@@ -3635,7 +3635,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("POST", "api", "/v1/me/billing/payment-method-session", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", self._core.request(Request("POST", "auth", "/v1/me/billing/payment-method-session", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def delete_contract_edit(
         self,
@@ -3664,7 +3664,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        self._core.request(Request("DELETE", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/edits/{_p(edit_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options)
+        self._core.request(Request("DELETE", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/edits/{_p(edit_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options)
 
     def delete_payment_method(
         self,
@@ -3686,7 +3686,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", self._core.request(Request("DELETE", "api", f"/v1/me/billing/payment-methods/{_p(payment_method_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("DELETE", "auth", f"/v1/me/billing/payment-methods/{_p(payment_method_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options))
 
     def get_checkout_session(
         self,
@@ -3709,7 +3709,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("GET", "api", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", self._core.request(Request("GET", "auth", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     def get_credit_note_pdf(
         self,
@@ -3733,7 +3733,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("bytes", self._core.request(Request("GET", "api", f"/v1/me/billing/credit-notes/{_p(credit_note_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
+        return cast("bytes", self._core.request(Request("GET", "auth", f"/v1/me/billing/credit-notes/{_p(credit_note_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
 
     def get_entitlements(
         self,
@@ -3753,7 +3753,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("GET", "api", "/v1/me/billing/entitlements", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", self._core.request(Request("GET", "auth", "/v1/me/billing/entitlements", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     def get_invoice(
         self,
@@ -3775,7 +3775,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("GET", "api", f"/v1/me/billing/invoices/{_p(invoice_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", self._core.request(Request("GET", "auth", f"/v1/me/billing/invoices/{_p(invoice_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     def get_invoice_pdf(
         self,
@@ -3798,7 +3798,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("bytes", self._core.request(Request("GET", "api", f"/v1/me/billing/invoices/{_p(invoice_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
+        return cast("bytes", self._core.request(Request("GET", "auth", f"/v1/me/billing/invoices/{_p(invoice_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
 
     def get_upcoming_invoice(
         self,
@@ -3819,7 +3819,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("GET", "api", "/v1/me/billing/invoices/upcoming", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", self._core.request(Request("GET", "auth", "/v1/me/billing/invoices/upcoming", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     def get_usage(
         self,
@@ -3850,7 +3850,7 @@ class MeBilling:
         :param granularity: granularity
         :param group_by: group_by, repeated or comma separated
         """
-        return cast("t.BillingObject", self._core.request(Request("GET", "api", "/v1/me/billing/usage", query={"subject_type": subject_type, "subject_id": subject_id, "meter": meter, "from": from_, "to": to, "granularity": granularity, "group_by": group_by}), request_options))
+        return cast("t.BillingObject", self._core.request(Request("GET", "auth", "/v1/me/billing/usage", query={"subject_type": subject_type, "subject_id": subject_id, "meter": meter, "from": from_, "to": to, "granularity": granularity, "group_by": group_by}), request_options))
 
     def list_balances(
         self,
@@ -3878,7 +3878,7 @@ class MeBilling:
         :param limit: Items per page, 1 to 100, default 25
         :param unit: unit
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/balances", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "unit": unit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/balances", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "unit": unit}), request_options)
 
     def list_contracts(
         self,
@@ -3904,7 +3904,7 @@ class MeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/contracts", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/contracts", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def list_credit_notes(
         self,
@@ -3930,7 +3930,7 @@ class MeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/credit-notes", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/credit-notes", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def list_customers(
         self,
@@ -3954,7 +3954,7 @@ class MeBilling:
         :param page: Page number
         :param limit: Items per page, 1 to 100
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/customers", query={"page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/customers", query={"page": page, "limit": limit}), request_options)
 
     def list_invoices(
         self,
@@ -3982,7 +3982,7 @@ class MeBilling:
         :param limit: Items per page, 1 to 100, default 25
         :param status: status
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/invoices", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "status": status}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/invoices", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "status": status}), request_options)
 
     def list_ledger_entries(
         self,
@@ -4016,7 +4016,7 @@ class MeBilling:
         :param from_: RFC 3339 time
         :param to: RFC 3339 time
         """
-        return self._core.page("cursor", Request("GET", "api", "/v1/me/billing/ledger-entries", query={"subject_type": subject_type, "subject_id": subject_id, "limit": limit, "after": after, "before": before, "type": type, "from": from_, "to": to}), request_options)
+        return self._core.page("cursor", Request("GET", "auth", "/v1/me/billing/ledger-entries", query={"subject_type": subject_type, "subject_id": subject_id, "limit": limit, "after": after, "before": before, "type": type, "from": from_, "to": to}), request_options)
 
     def list_payment_methods(
         self,
@@ -4042,7 +4042,7 @@ class MeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/payment-methods", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/payment-methods", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def list_payments(
         self,
@@ -4068,7 +4068,7 @@ class MeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/payments", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/payments", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def pay_invoice(
         self,
@@ -4092,7 +4092,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", self._core.request(Request("POST", "api", f"/v1/me/billing/invoices/{_p(invoice_id)}/pay", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("POST", "auth", f"/v1/me/billing/invoices/{_p(invoice_id)}/pay", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def preview_checkout_session(
         self,
@@ -4117,7 +4117,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", self._core.request(Request("POST", "api", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("POST", "auth", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
 
     def preview_contract_change(
         self,
@@ -4142,7 +4142,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
 
     def revoke_contract_cancellation(
         self,
@@ -4166,7 +4166,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/revoke-cancellation", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/revoke-cancellation", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     def update_customer(
         self,
@@ -4188,7 +4188,7 @@ class MeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", self._core.request(Request("PATCH", "api", "/v1/me/billing/customer", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("PATCH", "auth", "/v1/me/billing/customer", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
 
 class Me:
@@ -4214,7 +4214,7 @@ class Me:
 
         Calls DELETE /v1/me (DeleteCurrentUser).
         """
-        self._core.request(Request("DELETE", "api", "/v1/me"), request_options)
+        self._core.request(Request("DELETE", "auth", "/v1/me"), request_options)
 
     def delete_delegation(
         self,
@@ -4236,7 +4236,7 @@ class Me:
 
         :param delegation_id: Delegation ID (dlg_)
         """
-        self._core.request(Request("DELETE", "api", f"/v1/me/delegations/{_p(delegation_id)}"), request_options)
+        self._core.request(Request("DELETE", "auth", f"/v1/me/delegations/{_p(delegation_id)}"), request_options)
 
     def get(
         self,
@@ -4252,7 +4252,7 @@ class Me:
 
         Calls GET /v1/me (GetCurrentUser).
         """
-        return cast("t.CurrentUser", self._core.request(Request("GET", "api", "/v1/me"), request_options))
+        return cast("t.CurrentUser", self._core.request(Request("GET", "auth", "/v1/me"), request_options))
 
     def leave_membership(
         self,
@@ -4273,7 +4273,7 @@ class Me:
 
         :param container_id: The organization (org_) or resource (res_) left
         """
-        return cast("dict[str, Any]", self._core.request(Request("POST", "api", f"/v1/me/memberships/{_p(container_id)}/leave"), request_options))
+        return cast("dict[str, Any]", self._core.request(Request("POST", "auth", f"/v1/me/memberships/{_p(container_id)}/leave"), request_options))
 
     def list_delegations(
         self,
@@ -4302,7 +4302,7 @@ class Me:
         :param page: Page number
         :param limit: Items per page
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/delegations", query={"agent_id": agent_id, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/delegations", query={"agent_id": agent_id, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
 
     def list_memberships(
         self,
@@ -4333,7 +4333,7 @@ class Me:
         :param page: Page number
         :param limit: Items per page
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/memberships", query={"resource_type": resource_type, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/memberships", query={"resource_type": resource_type, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
 
     def update(
         self,
@@ -4350,7 +4350,7 @@ class Me:
 
         Calls PATCH /v1/me (UpdateCurrentUser).
         """
-        return cast("t.CurrentUser", self._core.request(Request("PATCH", "api", "/v1/me", body=body), request_options))
+        return cast("t.CurrentUser", self._core.request(Request("PATCH", "auth", "/v1/me", body=body), request_options))
 
 
 class Logs:
@@ -14404,7 +14404,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/cancel", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/cancel", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def change_contract_package(
         self,
@@ -14428,7 +14428,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def check_entitlement(
         self,
@@ -14478,7 +14478,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", await self._core.request(Request("POST", "api", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/confirm", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("POST", "auth", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/confirm", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def create_checkout_session(
         self,
@@ -14502,7 +14502,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("POST", "api", "/v1/me/billing/checkout-sessions", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("POST", "auth", "/v1/me/billing/checkout-sessions", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def create_payment_method_session(
         self,
@@ -14525,7 +14525,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("POST", "api", "/v1/me/billing/payment-method-session", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("POST", "auth", "/v1/me/billing/payment-method-session", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def delete_contract_edit(
         self,
@@ -14554,7 +14554,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        await self._core.request(Request("DELETE", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/edits/{_p(edit_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options)
+        await self._core.request(Request("DELETE", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/edits/{_p(edit_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options)
 
     async def delete_payment_method(
         self,
@@ -14576,7 +14576,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", await self._core.request(Request("DELETE", "api", f"/v1/me/billing/payment-methods/{_p(payment_method_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("DELETE", "auth", f"/v1/me/billing/payment-methods/{_p(payment_method_id)}", query={"subject_type": subject_type, "subject_id": subject_id}, idempotent=True), request_options))
 
     async def get_checkout_session(
         self,
@@ -14599,7 +14599,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("GET", "api", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("GET", "auth", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     async def get_credit_note_pdf(
         self,
@@ -14623,7 +14623,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("bytes", await self._core.request(Request("GET", "api", f"/v1/me/billing/credit-notes/{_p(credit_note_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
+        return cast("bytes", await self._core.request(Request("GET", "auth", f"/v1/me/billing/credit-notes/{_p(credit_note_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
 
     async def get_entitlements(
         self,
@@ -14643,7 +14643,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("GET", "api", "/v1/me/billing/entitlements", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("GET", "auth", "/v1/me/billing/entitlements", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     async def get_invoice(
         self,
@@ -14665,7 +14665,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("GET", "api", f"/v1/me/billing/invoices/{_p(invoice_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("GET", "auth", f"/v1/me/billing/invoices/{_p(invoice_id)}", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     async def get_invoice_pdf(
         self,
@@ -14688,7 +14688,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("bytes", await self._core.request(Request("GET", "api", f"/v1/me/billing/invoices/{_p(invoice_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
+        return cast("bytes", await self._core.request(Request("GET", "auth", f"/v1/me/billing/invoices/{_p(invoice_id)}/pdf", query={"subject_type": subject_type, "subject_id": subject_id}, binary=True), request_options))
 
     async def get_upcoming_invoice(
         self,
@@ -14709,7 +14709,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("GET", "api", "/v1/me/billing/invoices/upcoming", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("GET", "auth", "/v1/me/billing/invoices/upcoming", query={"subject_type": subject_type, "subject_id": subject_id}), request_options))
 
     async def get_usage(
         self,
@@ -14740,7 +14740,7 @@ class AsyncMeBilling:
         :param granularity: granularity
         :param group_by: group_by, repeated or comma separated
         """
-        return cast("t.BillingObject", await self._core.request(Request("GET", "api", "/v1/me/billing/usage", query={"subject_type": subject_type, "subject_id": subject_id, "meter": meter, "from": from_, "to": to, "granularity": granularity, "group_by": group_by}), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("GET", "auth", "/v1/me/billing/usage", query={"subject_type": subject_type, "subject_id": subject_id, "meter": meter, "from": from_, "to": to, "granularity": granularity, "group_by": group_by}), request_options))
 
     def list_balances(
         self,
@@ -14768,7 +14768,7 @@ class AsyncMeBilling:
         :param limit: Items per page, 1 to 100, default 25
         :param unit: unit
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/balances", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "unit": unit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/balances", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "unit": unit}), request_options)
 
     def list_contracts(
         self,
@@ -14794,7 +14794,7 @@ class AsyncMeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/contracts", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/contracts", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def list_credit_notes(
         self,
@@ -14820,7 +14820,7 @@ class AsyncMeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/credit-notes", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/credit-notes", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def list_customers(
         self,
@@ -14844,7 +14844,7 @@ class AsyncMeBilling:
         :param page: Page number
         :param limit: Items per page, 1 to 100
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/customers", query={"page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/customers", query={"page": page, "limit": limit}), request_options)
 
     def list_invoices(
         self,
@@ -14872,7 +14872,7 @@ class AsyncMeBilling:
         :param limit: Items per page, 1 to 100, default 25
         :param status: status
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/invoices", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "status": status}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/invoices", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit, "status": status}), request_options)
 
     def list_ledger_entries(
         self,
@@ -14906,7 +14906,7 @@ class AsyncMeBilling:
         :param from_: RFC 3339 time
         :param to: RFC 3339 time
         """
-        return self._core.page("cursor", Request("GET", "api", "/v1/me/billing/ledger-entries", query={"subject_type": subject_type, "subject_id": subject_id, "limit": limit, "after": after, "before": before, "type": type, "from": from_, "to": to}), request_options)
+        return self._core.page("cursor", Request("GET", "auth", "/v1/me/billing/ledger-entries", query={"subject_type": subject_type, "subject_id": subject_id, "limit": limit, "after": after, "before": before, "type": type, "from": from_, "to": to}), request_options)
 
     def list_payment_methods(
         self,
@@ -14932,7 +14932,7 @@ class AsyncMeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/payment-methods", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/payment-methods", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     def list_payments(
         self,
@@ -14958,7 +14958,7 @@ class AsyncMeBilling:
         :param page: Page number, from 1
         :param limit: Items per page, 1 to 100, default 25
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/billing/payments", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/billing/payments", query={"subject_type": subject_type, "subject_id": subject_id, "page": page, "limit": limit}), request_options)
 
     async def pay_invoice(
         self,
@@ -14982,7 +14982,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", await self._core.request(Request("POST", "api", f"/v1/me/billing/invoices/{_p(invoice_id)}/pay", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("POST", "auth", f"/v1/me/billing/invoices/{_p(invoice_id)}/pay", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def preview_checkout_session(
         self,
@@ -15007,7 +15007,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", await self._core.request(Request("POST", "api", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("POST", "auth", f"/v1/me/billing/checkout-sessions/{_p(checkout_session_id)}/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
 
     async def preview_contract_change(
         self,
@@ -15032,7 +15032,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", await self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/change-package/preview", query={"subject_type": subject_type, "subject_id": subject_id}, body=body), request_options))
 
     async def revoke_contract_cancellation(
         self,
@@ -15056,7 +15056,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("t.BillingObject", await self._core.request(Request("POST", "api", f"/v1/me/billing/contracts/{_p(contract_id)}/revoke-cancellation", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("t.BillingObject", await self._core.request(Request("POST", "auth", f"/v1/me/billing/contracts/{_p(contract_id)}/revoke-cancellation", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
     async def update_customer(
         self,
@@ -15078,7 +15078,7 @@ class AsyncMeBilling:
             subject_id
         :param subject_id: the subject's id, usr_ or org_; with subject_type
         """
-        return cast("dict[str, Any]", await self._core.request(Request("PATCH", "api", "/v1/me/billing/customer", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("PATCH", "auth", "/v1/me/billing/customer", query={"subject_type": subject_type, "subject_id": subject_id}, body=body, idempotent=True), request_options))
 
 
 class AsyncMe:
@@ -15104,7 +15104,7 @@ class AsyncMe:
 
         Calls DELETE /v1/me (DeleteCurrentUser).
         """
-        await self._core.request(Request("DELETE", "api", "/v1/me"), request_options)
+        await self._core.request(Request("DELETE", "auth", "/v1/me"), request_options)
 
     async def delete_delegation(
         self,
@@ -15126,7 +15126,7 @@ class AsyncMe:
 
         :param delegation_id: Delegation ID (dlg_)
         """
-        await self._core.request(Request("DELETE", "api", f"/v1/me/delegations/{_p(delegation_id)}"), request_options)
+        await self._core.request(Request("DELETE", "auth", f"/v1/me/delegations/{_p(delegation_id)}"), request_options)
 
     async def get(
         self,
@@ -15142,7 +15142,7 @@ class AsyncMe:
 
         Calls GET /v1/me (GetCurrentUser).
         """
-        return cast("t.CurrentUser", await self._core.request(Request("GET", "api", "/v1/me"), request_options))
+        return cast("t.CurrentUser", await self._core.request(Request("GET", "auth", "/v1/me"), request_options))
 
     async def leave_membership(
         self,
@@ -15163,7 +15163,7 @@ class AsyncMe:
 
         :param container_id: The organization (org_) or resource (res_) left
         """
-        return cast("dict[str, Any]", await self._core.request(Request("POST", "api", f"/v1/me/memberships/{_p(container_id)}/leave"), request_options))
+        return cast("dict[str, Any]", await self._core.request(Request("POST", "auth", f"/v1/me/memberships/{_p(container_id)}/leave"), request_options))
 
     def list_delegations(
         self,
@@ -15192,7 +15192,7 @@ class AsyncMe:
         :param page: Page number
         :param limit: Items per page
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/delegations", query={"agent_id": agent_id, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/delegations", query={"agent_id": agent_id, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
 
     def list_memberships(
         self,
@@ -15223,7 +15223,7 @@ class AsyncMe:
         :param page: Page number
         :param limit: Items per page
         """
-        return self._core.page("page", Request("GET", "api", "/v1/me/memberships", query={"resource_type": resource_type, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
+        return self._core.page("page", Request("GET", "auth", "/v1/me/memberships", query={"resource_type": resource_type, "organization_id": organization_id, "page": page, "limit": limit}), request_options)
 
     async def update(
         self,
@@ -15240,7 +15240,7 @@ class AsyncMe:
 
         Calls PATCH /v1/me (UpdateCurrentUser).
         """
-        return cast("t.CurrentUser", await self._core.request(Request("PATCH", "api", "/v1/me", body=body), request_options))
+        return cast("t.CurrentUser", await self._core.request(Request("PATCH", "auth", "/v1/me", body=body), request_options))
 
 
 class AsyncLogs:

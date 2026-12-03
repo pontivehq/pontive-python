@@ -43,6 +43,11 @@ def _sibling(base: str, label: str) -> str:
     return f"{parts.scheme}://{label}.{host[4:]}"
 
 
+def _origin(url: str | None) -> str:
+    parts = urlsplit(url or "")
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+
+
 def _env(env: Mapping[str, str], name: str) -> str | None:
     value = env.get(name)
     return value.strip() if value and value.strip() else None
@@ -82,16 +87,19 @@ def _config(
             or _env(source, "PONTIVE_REGION")
             or _issuer_region(issuer)
         )
-        if not region:
+        if region:
+            management_url = f"https://api.{region}.pontive.com"
+        elif not (token and issuer):
+            # Only a me token for client.me on a custom auth domain needs no region.
             raise ConfigurationError(
                 "pontive: no region: pass region or management_url, or use a secret key, which names its region"
             )
-        management_url = f"https://api.{region}.pontive.com"
-    base = management_base(management_url)
+    base = management_base(management_url) if management_url else ""
     hosts = {
         "api": base,
-        "authz": trim_slash(authz_url) if authz_url else _sibling(base, "authz"),
-        "ingest": trim_slash(ingest_url) if ingest_url else _sibling(base, "ingest"),
+        "authz": trim_slash(authz_url) if authz_url else (_sibling(base, "authz") if base else ""),
+        "ingest": trim_slash(ingest_url) if ingest_url else (_sibling(base, "ingest") if base else ""),
+        "auth": _origin(issuer),
     }
     tokens = ManagementTokenSource(
         credential, management_url=base, issuer=trim_slash(issuer) if issuer else None, oidc=Oidc(), http=http
@@ -145,7 +153,8 @@ class Pontive(Namespaces):
         :param token: A bearer token, or a function returning one: a management token, or a user's me
             token for ``client.me``.
         :param client_credentials: A service account's, exchanged at ``issuer`` for a management token.
-        :param issuer: The instance's issuer. Default: ``PONTIVE_ISSUER``.
+        :param issuer: The instance's issuer: where client credentials are exchanged, and the auth
+            domain that serves ``client.me`` (called with the user's me token). Default: ``PONTIVE_ISSUER``.
         :param region: ``us``, ``eu`` or ``au``. Default: the secret key's, then ``PONTIVE_REGION``, then
             the issuer's.
         :param management_url: Overrides ``https://api.{region}.pontive.com``, for a proxy or a

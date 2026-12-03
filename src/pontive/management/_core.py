@@ -23,6 +23,7 @@ import httpx
 
 from .._http import USER_AGENT, HttpClients
 from .._management import ManagementTokenSource
+from ..errors import ConfigurationError
 from ._errors import APIConnectionError, APIError
 
 T = TypeVar("T")
@@ -59,7 +60,7 @@ class Request:
     """One call, as a generated method describes it."""
 
     method: str
-    host: Literal["api", "authz", "ingest"]
+    host: Literal["api", "authz", "ingest", "auth"]
     path: str
     query: Mapping[str, Any] | None = None
     headers: Mapping[str, str | None] | None = None
@@ -150,7 +151,14 @@ def _flow(config: CoreConfig, req: Request, options: RequestOptions | None) -> _
     idempotency_key = opts.get("idempotency_key") or (str(uuid.uuid4()) if req.idempotent else None)
     # Safe to repeat: the method is, or an idempotency key makes the API answer a repeat from its record.
     repeatable = req.method != "POST" or idempotency_key is not None
-    url = config.hosts[req.host] + req.path
+    host = config.hosts.get(req.host)
+    if not host:
+        raise ConfigurationError(
+            "pontive: client.me is served on the instance's auth domain: pass issuer or set PONTIVE_ISSUER"
+            if req.host == "auth"
+            else "pontive: no region: pass region or management_url"
+        )
+    url = host + req.path
     content = None if req.body is None else json.dumps(req.body, separators=(",", ":")).encode()
     timeout = opts.get("timeout", config.timeout)
     on_response = opts.get("on_response")

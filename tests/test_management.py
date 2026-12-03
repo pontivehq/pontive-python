@@ -282,6 +282,24 @@ def test_client_credentials_are_exchanged_and_renewed_on_a_401() -> None:
     assert auths == ["Bearer tok1", "Bearer tok1", "Bearer tok2"]
 
 
+def test_me_is_served_on_the_auth_domain() -> None:
+    rec = Recorder(lambda r, n: reply(200, {"id": "usr_1"}))
+    c = Pontive(
+        token="me-token",
+        issuer="https://login.acme.com/",
+        env={},
+        http_client=httpx.Client(transport=httpx.MockTransport(rec)),
+    )
+    c.me.get()
+    assert str(rec.calls[0].url) == "https://login.acme.com/v1/me"
+    assert rec.calls[0].headers["authorization"] == "Bearer me-token"
+    with pytest.raises(ConfigurationError, match="no region"):
+        c.users.get("usr_1")
+    keyed, _ = client(lambda r, n: reply(200, {}))
+    with pytest.raises(ConfigurationError, match="issuer"):
+        keyed.me.get()
+
+
 async def test_the_async_client() -> None:
     calls: list[httpx.Request] = []
 
