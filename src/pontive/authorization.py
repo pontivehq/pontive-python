@@ -2,7 +2,7 @@
 Authorization checks against Pontive for a verified principal, asked of the
 authz host in the OpenID AuthZEN Authorization API 1.0's shapes
 (``POST /access/v1/evaluation``, ``/access/v1/evaluations``,
-``/access/v1/search/resource``), as ``@pontive/pontkit-server/authorization`` does.
+``/access/v1/search/resource``), as ``@pontive/server/authorization`` does.
 
 Pass the :class:`~pontive.Principal` the resource server verified, never an id
 you took from it. For a delegated principal (an agent acting for a user) the

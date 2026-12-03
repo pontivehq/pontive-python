@@ -3,7 +3,7 @@
 [Pontive](https://www.pontive.com) for Python servers: protect an API or an MCP
 server with Pontive access tokens, keep signed-in sessions for a web app, and
 check permissions for a verified caller. The same behavior as
-[`@pontive/pontkit-server`](https://github.com/pontivehq/pontkit/tree/main/packages/server),
+[`@pontive/server`](https://www.npmjs.com/package/@pontive/server),
 with the same option names (in snake_case), environment variables, error codes
 and cookies.
 
@@ -279,7 +279,7 @@ python-dotenv or your framework's settings.
   cannot drift apart.
 - **Sealing.** JWE compact, `dir` + `A256GCM`, keyed by the SHA-256 of
   `session_secret`, with `iat` and `exp`. The same format and payload as
-  pontkit-server, so a Python app and a Node app sharing a domain, cookie name
+  `@pontive/server`, so a Python app and a Node app sharing a domain, cookie name
   and secret read each other's sessions.
 - **Refresh.** One refresh per refresh token in flight per process (threads
   wait on the first; coroutines share one task), and its result handed to late
@@ -290,13 +290,14 @@ python-dotenv or your framework's settings.
   per 30 seconds, so a rotation is picked up at once. Keys that went stale while
   the issuer is unreachable keep verifying.
 
-Not in this SDK, by design: pontkit-server's **keyless mode** (it provisions an
-unclaimed instance from inside a Node dev server; a Python app runs
-`npx pontive@latest init` and loads the variables it writes).
+Not in this SDK, by design: `@pontive/server`'s **keyless mode** (it provisions an
+unclaimed instance from inside a Node dev server). A Python app runs
+`npx pontive@latest init` in its project directory and loads the variables it
+writes to `.env.local`.
 
 ## Roadmap
 
-- **Phase 1 (this release):** everything above, at parity with `@pontive/pontkit-server`.
+- **Phase 1 (this release):** everything above, at parity with `@pontive/server`.
 - **Phase 2:** a client for the Pontive management API, generated from its OpenAPI document.
 
 ## Examples

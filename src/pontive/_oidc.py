@@ -77,7 +77,7 @@ def _set_query(url: str, params: Mapping[str, str]) -> str:
 
 
 def _uri_component(value: str) -> str:
-    """JavaScript's ``encodeURIComponent``, which pontkit uses for HTTP Basic."""
+    """JavaScript's ``encodeURIComponent``, which ``@pontive/server`` uses for HTTP Basic."""
     return quote(value, safe="-_.!~*'()")
 
 

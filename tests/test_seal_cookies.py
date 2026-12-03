@@ -14,11 +14,11 @@ from tests.conftest import Clock
 
 SECRET = "x" * 40
 
-# Sealed by @pontive/pontkit-server's seal() (jose EncryptJWT), valid until 2126.
+# Sealed by @pontive/server's seal() (jose EncryptJWT), valid until 2126.
 NODE_SEALED = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..UhcyDSQfhzrI7GeB.TGhNQAkNyntb5rsJ3N5y1dmlfQzVe-eN4SHA_HdoI3mFxKM5oVwRwe3v3IjxC-CDE186cxPkb0GBv98a3ABh2uzLD-eZkAYea9R9QphVopthJqP7pW8FQsmlaVvcVuhahc35KWFSgM05ZE9SaV_rXXxf8y1HGBGVjL0zjf0fkh5VMl0RrdnaaXH5jWcxDhY.5ebOueAtKAeCUtDa-zpsmA"
 
 
-def test_reads_what_pontkit_server_sealed() -> None:
+def test_reads_what_pontive_server_sealed() -> None:
     payload = unseal(NODE_SEALED, SECRET)
     assert payload is not None
     assert payload["accessToken"] == "at"

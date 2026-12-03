@@ -3,7 +3,7 @@ Sealing: authenticated encryption (JWE compact, ``dir`` + ``A256GCM``) of what
 the server stores in a cookie. The browser holds ciphertext it can neither read
 nor alter, which is what lets a refresh token live in a cookie at all.
 
-The format is pontkit-server's, byte for byte: the key is the SHA-256 of the
+The format is ``@pontive/server``'s, byte for byte: the key is the SHA-256 of the
 configured secret, and the payload carries ``iat`` and ``exp``. A Python app
 and a Node app sharing a secret read each other's sealed values.
 """

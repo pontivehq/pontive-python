@@ -1,5 +1,5 @@
 """
-Cookie reading and writing, on plain header strings, as pontkit-server does it.
+Cookie reading and writing, on plain header strings, as ``@pontive/server`` does it.
 
 A sealed session outgrows one cookie (browsers cap each at about 4 KB, and an
 access token, a refresh token and a user fit in about 3 to 5), so it is split

@@ -1,5 +1,5 @@
 """
-Server-side sessions for web apps, as ``@pontive/pontkit-server``'s
+Server-side sessions for web apps, as ``@pontive/server``'s
 ``createServerAuth`` keeps them.
 
 Whether ``client_secret`` is set picks the mode, and nothing else does:
@@ -160,7 +160,7 @@ def _user_from(claims: Mapping[str, Any], *, join_names: bool) -> dict[str, Any]
         "picture": str_claim(claims, "picture"),
         "emailVerified": claims.get("email_verified") is True,
     }
-    # As JSON.stringify drops undefined: the sealed payload is pontkit-server's.
+    # As JSON.stringify drops undefined: the sealed payload is @pontive/server's.
     return {k: v for k, v in user.items() if v is not None}
 
 

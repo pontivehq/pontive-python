@@ -1,6 +1,6 @@
 """
 Resource server: protect an API or an MCP server with tokens a Pontive
-instance issued for it (pontive-spec 44 §11), as ``@pontive/pontkit-server/resource-server`` does.
+instance issued for it (pontive-spec 44 §11), as ``@pontive/server/resource-server`` does.
 
 :class:`ResourceServer` verifies bearer tokens locally against each issuer's
 keys, answers a missing or failing token with the ``WWW-Authenticate``

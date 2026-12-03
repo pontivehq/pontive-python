@@ -1,5 +1,5 @@
 """
-JWT verification: the parts pontkit-server gets from jose's ``jwtVerify``.
+JWT verification: the parts ``@pontive/server`` gets from jose's ``jwtVerify``.
 Signatures are checked by joserfc; header and claim rules are here, so each
 refusal says exactly why.
 """

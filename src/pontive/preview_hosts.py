@@ -1,7 +1,7 @@
 """
 App builders' preview hosts (pontive-spec 06, *SDK in builder previews*):
 Lovable, v0, Replit, Bolt and CodeSandbox show an app's preview inside an
-iframe on their own site. The same lists as pontkit-server's and
+iframe on their own site. The same lists as ``@pontive/server``'s and
 ``@pontive/oidc-client``'s; keep them together.
 """
 
