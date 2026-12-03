@@ -1,6 +1,6 @@
 [project]
 name = "pontive"
-version = "0.0.0"
+version = "0.1.0"
 description = "Pontive SDK for Python: protect APIs and MCP servers with Pontive access tokens, and keep server-side sessions for web apps."
 readme = "README.md"
 license = "MIT"
