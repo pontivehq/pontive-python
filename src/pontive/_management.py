@@ -95,6 +95,18 @@ class ManagementTokenSource:
                 return self._cached[0]
         return None
 
+    def invalidate(self) -> bool:
+        """
+        Drops a cached client-credentials token, so the next call exchanges
+        again: for a token the API refused before it expired. True when a new
+        token can be had, which only client credentials can give.
+        """
+        if not isinstance(self._credential, ClientCredentials):
+            return False
+        with self._lock:
+            self._cached = None
+        return True
+
     def get(self) -> str:
         cred = self._credential
         if isinstance(cred, str):

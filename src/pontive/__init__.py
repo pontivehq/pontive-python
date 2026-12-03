@@ -4,6 +4,7 @@ Pontive SDK for Python.
 - :class:`ResourceServer`: protect an API or an MCP server with Pontive access tokens.
 - :class:`ServerAuth`: server-side sessions for web apps (sign-in, a sealed session cookie, safe refresh).
 - :class:`AuthorizationClient`: permission checks and listings for a verified principal.
+- :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``).
 
 Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, ``pontive.mcp``.
 """
@@ -21,6 +22,7 @@ from .errors import (
     TokenEndpointError,
 )
 from .http import AuthRequest, AuthResponse
+from .management import AsyncPontive, Pontive
 from .organization import (
     ORGANIZATION_ERROR_PARAM,
     SWITCH_ORGANIZATION_ROUTE,
@@ -57,6 +59,7 @@ __all__ = [
     "AccessibleResourcePage",
     "ApiScope",
     "ApiScopeTool",
+    "AsyncPontive",
     "AuthRequest",
     "AuthResponse",
     "AuthorizationClient",
@@ -69,6 +72,7 @@ __all__ = [
     "ManagementCredential",
     "MetadataFetch",
     "Organization",
+    "Pontive",
     "PontiveError",
     "Principal",
     "PrincipalActor",

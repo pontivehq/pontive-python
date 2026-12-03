@@ -1,8 +1,9 @@
 # Pontive SDK for Python
 
 [Pontive](https://www.pontive.com) for Python servers: protect an API or an MCP
-server with Pontive access tokens, keep signed-in sessions for a web app, and
-check permissions for a verified caller. The same behavior as
+server with Pontive access tokens, keep signed-in sessions for a web app, check
+permissions for a verified caller, and manage your instance through the
+management API. The same behavior as
 [`@pontive/server`](https://www.npmjs.com/package/@pontive/server),
 with the same option names (in snake_case), environment variables, error codes
 and cookies.
@@ -20,6 +21,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | An API or MCP server that accepts Pontive access tokens | `ResourceServer`, and `pontive.fastapi` / `pontive.flask` / `pontive.django` / `pontive.mcp` |
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
+| Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
 
 ## Protect an API
 
@@ -252,6 +254,54 @@ A delegated principal is checked by token, as the user-and-agent pair; anything
 else by subject. A denial is `False`; a refused request raises
 `AuthorizationError` with `status` and `code`.
 
+## Manage your instance
+
+```python
+import pontive
+
+client = pontive.Pontive()  # PONTIVE_SECRET_KEY from the environment
+
+user = client.users.create({"email": "ada@example.com", "name": "Ada Lovelace"})
+org = client.organizations.create({"name": "Analytical Engines", "owners": [user["id"]]})
+
+for u in client.users.list(search="ada"):   # iterates across pages
+    print(u["id"], u["email"])
+
+page = client.users.list(limit=50)           # or one page at a time
+page.data, page.has_next_page(), page.next_page()
+```
+
+`AsyncPontive` is the same for asyncio: `await client.users.get(...)`, and a
+list is awaited for its first page or walked with `async for`.
+
+- **Credentials.** `secret_key` (the instance's `pontive_sk_…` key, which names
+  its instance and region), `token` (a string or a function), or
+  `client_credentials=ClientCredentials(...)` with `issuer` (a service
+  account's, exchanged and cached). The region picks
+  `https://api.{region}.pontive.com` and the `authz.` and `ingest.` hosts beside
+  it; `management_url` overrides it.
+- **Shape.** Namespaces and methods follow the API's namespaces and operation
+  ids: `client.users.list_sessions`, `client.billing.invoices.get_pdf`,
+  `client.authn.password_policy.update`. Bodies are dicts, results are dicts, both
+  typed with the TypedDicts in `pontive.management.types`. Query and header
+  parameters are keyword arguments.
+- **Retries.** A 429, a 5xx or a network failure is retried twice with backoff,
+  honouring `Retry-After`, when the call is safe to repeat: any method but
+  `POST`, or a `POST` that takes an idempotency key, which the client sets for
+  you (`request_options={"idempotency_key": ...}` to choose it).
+- **Errors.** A refusal raises `pontive.management.APIError`, a subclass per
+  status (`NotFoundError`, `ConflictError`, `RateLimitError`, …), with `code`,
+  `details` and `request_id`. No answer at all is `APIConnectionError`.
+- **Headers.** `request_options={"on_response": callback}` sees each response,
+  for a header such as the `ETag` an `if_match=` update needs.
+- **Billing** operations take and return open dicts until the API documents
+  their shapes.
+- Not in this client: the platform API (`api.pontive.com`: workspaces,
+  projects, instances).
+
+The client is generated from the management API's OpenAPI documents;
+`pontive/management/_generated` is not edited by hand.
+
 ## Environment
 
 The variables every Pontive SDK reads, so docs read the same in every language.
@@ -263,6 +313,9 @@ A value passed in code always wins.
 | `PONTIVE_CLIENT_ID` | `ServerAuth` |
 | `PONTIVE_CLIENT_SECRET` | `ServerAuth` |
 | `PONTIVE_SESSION_SECRET` | `ServerAuth` |
+| `PONTIVE_SECRET_KEY` | `Pontive`, `AsyncPontive` |
+| `PONTIVE_INSTANCE_ID` | `Pontive`, `AsyncPontive`: sent as `X-Pontive-Instance-ID` |
+| `PONTIVE_MANAGEMENT_URL`, `PONTIVE_REGION` | `Pontive`, `AsyncPontive`: where the management API is |
 
 The SDK reads the process environment only. To load a `.env` file, use
 python-dotenv or your framework's settings.
@@ -295,10 +348,6 @@ unclaimed instance from inside a Node dev server). A Python app runs
 `npx pontive@latest init` in its project directory and loads the variables it
 writes to `.env.local`.
 
-## Roadmap
-
-- **Phase 1 (this release):** everything above, at parity with `@pontive/server`.
-- **Phase 2:** a client for the Pontive management API, generated from its OpenAPI document.
 
 ## Examples
 

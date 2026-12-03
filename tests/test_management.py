@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+from pontive import ClientCredentials, ConfigurationError
+from pontive.management import (
+    APIConnectionError,
+    AsyncPontive,
+    NotFoundError,
+    Pontive,
+    RateLimitError,
+    UnprocessableEntityError,
+    secret_key_region,
+)
+
+KEY = "pontive_sk_test_eu_abcdefghijklmnopqrstuvwxyz012345"
+API = "https://api.test.example"
+
+Handler = Callable[[httpx.Request, int], httpx.Response]
+
+
+def reply(status: int, body: Any = None, headers: dict[str, str] | None = None) -> httpx.Response:
+    return (
+        httpx.Response(status, json=body, headers=headers)
+        if body is not None
+        else httpx.Response(status, headers=headers)
+    )
+
+
+class Recorder:
+    def __init__(self, handle: Handler) -> None:
+        self.handle = handle
+        self.calls: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        request.read()
+        self.calls.append(request)
+        return self.handle(request, len(self.calls))
+
+
+def client(handle: Handler, **kwargs: Any) -> tuple[Pontive, Recorder]:
+    rec = Recorder(handle)
+    options: dict[str, Any] = {"secret_key": KEY, "management_url": f"{API}/v1", "env": {}, **kwargs}
+    c = Pontive(http_client=httpx.Client(transport=httpx.MockTransport(rec)), **options)
+    c._core.config.sleep = lambda _: None
+    return c, rec
+
+
+def test_hosts_come_from_the_secret_keys_region() -> None:
+    rec = Recorder(lambda r, n: reply(200, {}))
+    c = Pontive(secret_key=KEY, env={}, http_client=httpx.Client(transport=httpx.MockTransport(rec)))
+    c.users.get("usr_1")
+    c.authz.evaluate_access({})
+    c.billing.usage.create_events({"events": []})
+    assert [str(r.url) for r in rec.calls] == [
+        "https://api.eu.pontive.com/v1/users/usr_1",
+        "https://authz.eu.pontive.com/access/v1/evaluation",
+        "https://ingest.eu.pontive.com/v1/usage/events",
+    ]
+    assert secret_key_region("pontive_sk_live_au_x") == "au"
+    assert secret_key_region("sk_live_x") is None
+
+
+def test_config_falls_back_to_the_environment() -> None:
+    rec = Recorder(lambda r, n: reply(200, {}))
+    c = Pontive(
+        env={"PONTIVE_SECRET_KEY": "pontive_sk_live_au_k", "PONTIVE_INSTANCE_ID": "inst_1"},
+        http_client=httpx.Client(transport=httpx.MockTransport(rec)),
+    )
+    c.users.get("usr_1")
+    assert rec.calls[0].url.host == "api.au.pontive.com"
+    assert rec.calls[0].headers["authorization"] == "Bearer pontive_sk_live_au_k"
+    assert rec.calls[0].headers["x-pontive-instance-id"] == "inst_1"
+
+
+def test_config_errors() -> None:
+    with pytest.raises(ConfigurationError, match="no credential"):
+        Pontive(env={})
+    with pytest.raises(ConfigurationError, match="no region"):
+        Pontive(token="t", env={})
+    with pytest.raises(ConfigurationError, match="issuer"):
+        Pontive(client_credentials=ClientCredentials("svc", "s"), region="us", env={})
+    Pontive(token="t", issuer="https://acme.auth.us.pontive.app", env={})
+
+
+def test_a_get_sends_the_key_escapes_and_decodes() -> None:
+    c, rec = client(lambda r, n: reply(200, {"id": "usr_1", "email": "a@example.com"}))
+    user = c.users.get("a/b c")
+    assert user["email"] == "a@example.com"
+    assert rec.calls[0].url.raw_path == b"/v1/users/a%2Fb%20c"
+    assert rec.calls[0].headers["authorization"] == f"Bearer {KEY}"
+    assert rec.calls[0].headers["user-agent"].startswith("pontive-python/")
+    assert "x-idempotency-key" not in rec.calls[0].headers
+
+
+def test_query_arrays_booleans_and_headers() -> None:
+    c, rec = client(lambda r, n: reply(200, {"data": [], "pagination": {"page": 1, "total_pages": 1}}))
+    c.organizations.list_members("org_1", roles=["admin", "member"], limit=5)
+    assert parse_qs(rec.calls[0].url.query.decode()) == {"roles": ["admin", "member"], "limit": ["5"]}
+    c.users.list(exclude_any_organization=False)
+    assert rec.calls[1].url.query == b"exclude_any_organization=false"
+    c.authn.password_policy.update({"min_length": 12}, if_match='"v3"')
+    assert rec.calls[2].method == "PATCH"
+    assert rec.calls[2].headers["if-match"] == '"v3"'
+    assert json.loads(rec.calls[2].content) == {"min_length": 12}
+
+
+def test_a_503_is_retried_with_the_same_idempotency_key() -> None:
+    c, rec = client(
+        lambda r, n: (
+            reply(503, {"error": {"code": "service_unavailable"}}, {"retry-after": "1"})
+            if n < 3
+            else reply(201, {"id": "cust_1"})
+        )
+    )
+    waits: list[float] = []
+    c._core.config.sleep = waits.append
+    customer = c.billing.customers.create({"name": "Acme"})
+    assert customer["id"] == "cust_1"
+    keys = [r.headers["x-idempotency-key"] for r in rec.calls]
+    assert len(keys) == 3
+    assert len(set(keys)) == 1
+    assert len(keys[0]) == 36
+    assert waits == [1.0, 1.0]
+    c.billing.customers.create({}, request_options={"idempotency_key": "mine"})
+    assert rec.calls[3].headers["x-idempotency-key"] == "mine"
+
+
+def test_a_post_without_a_key_is_retried_only_on_a_429() -> None:
+    status = {"value": 500}
+    c, rec = client(lambda r, n: reply(status["value"], {"error": {"code": "x"}}))
+    with pytest.raises(Exception, match="500"):
+        c.users.unlock("usr_1")
+    assert len(rec.calls) == 1
+    status["value"] = 429
+    with pytest.raises(RateLimitError):
+        c.users.unlock("usr_1")
+    assert len(rec.calls) == 4
+    status["value"] = 503
+    with pytest.raises(Exception, match="503"):
+        c.users.get("usr_1", request_options={"max_retries": 0})
+    assert len(rec.calls) == 5
+
+
+def test_errors_carry_the_envelope() -> None:
+    c, _ = client(
+        lambda r, n: reply(
+            422,
+            {
+                "error": {
+                    "type": "validation_error",
+                    "code": "invalid_email",
+                    "message": "not an email",
+                    "param": "email",
+                    "details": [{"field": "email", "code": "invalid_email"}],
+                }
+            },
+            {"x-request-id": "req_42"},
+        )
+    )
+    with pytest.raises(UnprocessableEntityError) as caught:
+        c.users.create({"email": "nope"})
+    err = caught.value
+    assert (err.status, err.code, err.type, err.param, err.request_id) == (
+        422,
+        "invalid_email",
+        "validation_error",
+        "email",
+        "req_42",
+    )
+    assert len(err.details) == 1
+    assert "invalid_email" in str(err)
+    nf, _ = client(lambda r, n: reply(404, {"error": {"code": "not_found"}}))
+    with pytest.raises(NotFoundError):
+        nf.users.get("usr_x")
+
+
+def test_a_network_failure_is_a_connection_error() -> None:
+    def fail(request: httpx.Request, n: int) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    c, rec = client(fail)
+    with pytest.raises(APIConnectionError):
+        c.users.get("usr_1")
+    assert len(rec.calls) == 3
+
+
+def test_on_response_reads_the_etag_and_files_are_bytes() -> None:
+    def handle(r: httpx.Request, n: int) -> httpx.Response:
+        if r.url.path.endswith("/pdf"):
+            return httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+        return reply(200, {"min_length": 10}, {"etag": '"v7"'})
+
+    c, rec = client(handle)
+    seen: list[httpx.Response] = []
+    policy = c.authn.password_policy.get(request_options={"on_response": seen.append})
+    assert policy["min_length"] == 10
+    assert seen[0].headers["etag"] == '"v7"'
+    assert c.billing.invoices.get_pdf("in_1") == b"%PDF-1.7"
+    assert rec.calls[1].headers["accept"] == "*/*"
+
+
+def test_no_content_is_none() -> None:
+    c, _ = client(lambda r, n: httpx.Response(204))
+    c.users.delete("usr_1")
+
+
+def page_handler(r: httpx.Request, n: int) -> httpx.Response:
+    if r.url.params.get("page") == "2":
+        return reply(200, {"data": [{"id": "usr_3"}], "pagination": {"page": 2, "total_pages": 2}})
+    return reply(200, {"data": [{"id": "usr_1"}, {"id": "usr_2"}], "pagination": {"page": 1, "total_pages": 2}})
+
+
+def test_pages_are_walked() -> None:
+    c, rec = client(page_handler)
+    assert [u["id"] for u in c.users.list(limit=2)] == ["usr_1", "usr_2", "usr_3"]
+    assert [dict(r.url.params) for r in rec.calls] == [{"limit": "2"}, {"limit": "2", "page": "2"}]
+    first = c.users.list()
+    assert [u["id"] for u in first.data] == ["usr_1", "usr_2"]
+    assert first.has_next_page()
+    assert not first.next_page().has_next_page()
+
+
+def test_cursors_are_walked() -> None:
+    c, rec = client(
+        lambda r, n: (
+            reply(200, {"data": [{"id": "b"}], "next_cursor": ""})
+            if r.url.params.get("after") == "c1"
+            else reply(200, {"data": [{"id": "a"}], "next_cursor": "c1"})
+        )
+    )
+    assert [e["id"] for e in c.logs.list_audit_logs(action=["user.*"])] == ["a", "b"]
+    assert rec.calls[1].url.params.get_list("action") == ["user.*"]
+    assert rec.calls[1].url.params["after"] == "c1"
+
+
+def test_client_credentials_are_exchanged_and_renewed_on_a_401() -> None:
+    issuer = "https://acme.auth.us.pontive.app"
+    issued = {"n": 0}
+    forms: list[dict[str, list[str]]] = []
+    api_calls = {"n": 0}
+
+    def handle(r: httpx.Request, n: int) -> httpx.Response:
+        if r.url.path == "/.well-known/openid-configuration":
+            return reply(
+                200,
+                {
+                    "issuer": issuer,
+                    "token_endpoint": f"{issuer}/oauth2/token",
+                    "jwks_uri": f"{issuer}/jwks",
+                    "authorization_endpoint": f"{issuer}/a",
+                },
+            )
+        if r.url.path == "/oauth2/token":
+            forms.append(parse_qs(r.content.decode()))
+            issued["n"] += 1
+            return reply(200, {"access_token": f"tok{issued['n']}", "token_type": "Bearer", "expires_in": 3600})
+        api_calls["n"] += 1
+        if r.headers["authorization"] == "Bearer tok1" and api_calls["n"] > 1:
+            return reply(401, {"error": {"code": "invalid_token"}})
+        return reply(200, {"id": "usr_1"})
+
+    rec = Recorder(handle)
+    c = Pontive(
+        client_credentials=ClientCredentials("svc_1", "s"),
+        issuer=issuer,
+        env={},
+        http_client=httpx.Client(transport=httpx.MockTransport(rec)),
+    )
+    c.users.get("usr_1")
+    c.users.get("usr_1")
+    assert issued["n"] == 2
+    assert forms[0]["grant_type"] == ["client_credentials"]
+    assert forms[0]["resource"] == ["https://api.us.pontive.com"]
+    auths = [r.headers["authorization"] for r in rec.calls if r.url.host == "api.us.pontive.com"]
+    assert auths == ["Bearer tok1", "Bearer tok1", "Bearer tok2"]
+
+
+async def test_the_async_client() -> None:
+    calls: list[httpx.Request] = []
+
+    async def handle(r: httpx.Request) -> httpx.Response:
+        calls.append(r)
+        if r.url.path == "/v1/users":
+            return page_handler(r, len(calls))
+        if r.url.path == "/v1/users/usr_x":
+            return reply(404, {"error": {"code": "not_found"}})
+        return reply(200, {"id": "usr_1"})
+
+    c = AsyncPontive(
+        secret_key=KEY,
+        management_url=API,
+        env={},
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
+    )
+    user = await c.users.get("usr_1")
+    assert user["id"] == "usr_1"
+    ids = [u["id"] async for u in c.users.list()]
+    assert ids == ["usr_1", "usr_2", "usr_3"]
+    first = await c.users.list()
+    assert len(first.data) == 2
+    assert first.has_next_page()
+    second = await first.next_page()
+    assert not second.has_next_page()
+    with pytest.raises(NotFoundError):
+        await c.users.get("usr_x")

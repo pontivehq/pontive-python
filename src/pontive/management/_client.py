@@ -1,0 +1,225 @@
+"""The management API clients: :class:`Pontive` and :class:`AsyncPontive`."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from urllib.parse import urlsplit
+
+import httpx
+
+from .._http import HttpClients
+from .._management import ClientCredentials, ManagementCredential, ManagementTokenSource, management_base
+from .._oidc import Oidc
+from .._util import trim_slash
+from ..errors import ConfigurationError
+from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
+from ._generated.namespaces import AsyncNamespaces, Namespaces
+
+_SECRET_KEY = re.compile(r"^pontive_sk_(?:test|live)_([a-z0-9]+)_")
+_ISSUER_REGION = re.compile(r"(?:^|\.)auth\.([a-z0-9]+)\.", re.IGNORECASE)
+
+
+def secret_key_region(key: str) -> str | None:
+    """The region a secret key names: ``pontive_sk_live_us_…`` → ``us``."""
+    m = _SECRET_KEY.match(key.strip())
+    return m.group(1) if m else None
+
+
+def _issuer_region(issuer: str | None) -> str | None:
+    if not issuer:
+        return None
+    m = _ISSUER_REGION.search(urlsplit(issuer).hostname or "")
+    return m.group(1).lower() if m else None
+
+
+def _sibling(base: str, label: str) -> str:
+    """``base`` with its leading ``api.`` label replaced: the authz and ingest hosts beside the management API."""
+    parts = urlsplit(base)
+    host = parts.netloc
+    if not parts.scheme or not host.lower().startswith("api."):
+        return base
+    return f"{parts.scheme}://{label}.{host[4:]}"
+
+
+def _env(env: Mapping[str, str], name: str) -> str | None:
+    value = env.get(name)
+    return value.strip() if value and value.strip() else None
+
+
+def _config(
+    *,
+    secret_key: str | None,
+    token: str | Callable[[], str] | Callable[[], Awaitable[str]] | None,
+    client_credentials: ClientCredentials | None,
+    issuer: str | None,
+    region: str | None,
+    management_url: str | None,
+    authz_url: str | None,
+    ingest_url: str | None,
+    instance_id: str | None,
+    max_retries: int,
+    timeout: float,
+    http: HttpClients,
+    env: Mapping[str, str] | None,
+) -> CoreConfig:
+    source: Mapping[str, str] = os.environ if env is None else env
+    secret_key = secret_key or _env(source, "PONTIVE_SECRET_KEY")
+    issuer = issuer or _env(source, "PONTIVE_ISSUER")
+    credential: ManagementCredential | None = token or secret_key or client_credentials
+    if credential is None:
+        raise ConfigurationError(
+            "pontive: no credential: pass secret_key, token or client_credentials, or set PONTIVE_SECRET_KEY"
+        )
+    if isinstance(credential, ClientCredentials) and not issuer:
+        raise ConfigurationError("pontive: client credentials need the issuer to exchange them at")
+    management_url = management_url or _env(source, "PONTIVE_MANAGEMENT_URL")
+    if not management_url:
+        region = (
+            region
+            or (secret_key_region(secret_key) if secret_key and not token else None)
+            or _env(source, "PONTIVE_REGION")
+            or _issuer_region(issuer)
+        )
+        if not region:
+            raise ConfigurationError(
+                "pontive: no region: pass region or management_url, or use a secret key, which names its region"
+            )
+        management_url = f"https://api.{region}.pontive.com"
+    base = management_base(management_url)
+    hosts = {
+        "api": base,
+        "authz": trim_slash(authz_url) if authz_url else _sibling(base, "authz"),
+        "ingest": trim_slash(ingest_url) if ingest_url else _sibling(base, "ingest"),
+    }
+    tokens = ManagementTokenSource(
+        credential, management_url=base, issuer=trim_slash(issuer) if issuer else None, oidc=Oidc(), http=http
+    )
+    return CoreConfig(
+        hosts=hosts,
+        tokens=tokens,
+        http=http,
+        instance_id=instance_id or _env(source, "PONTIVE_INSTANCE_ID"),
+        max_retries=max(max_retries, 0),
+        timeout=timeout,
+    )
+
+
+class Pontive(Namespaces):
+    """
+    A client for Pontive's management API, and its authorization and usage
+    ingestion hosts. Namespaces follow the API (``client.users``,
+    ``client.organizations``, ``client.billing.invoices``, …) and method names
+    its operation ids::
+
+        client = pontive.Pontive()  # PONTIVE_SECRET_KEY from the environment
+        user = client.users.get("usr_…")
+        for org in client.organizations.list():
+            print(org["name"])
+
+    Every argument is optional and falls back to its environment variable.
+    The secret key names its region, which picks ``api.{region}.pontive.com``.
+    Results are plain dicts, typed with :mod:`pontive.management.types`.
+    """
+
+    def __init__(
+        self,
+        *,
+        secret_key: str | None = None,
+        token: str | Callable[[], str] | None = None,
+        client_credentials: ClientCredentials | None = None,
+        issuer: str | None = None,
+        region: str | None = None,
+        management_url: str | None = None,
+        authz_url: str | None = None,
+        ingest_url: str | None = None,
+        instance_id: str | None = None,
+        max_retries: int = 2,
+        timeout: float = DEFAULT_TIMEOUT,
+        http_client: httpx.Client | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        """
+        :param secret_key: The instance's secret key, ``pontive_sk_…``. Default: ``PONTIVE_SECRET_KEY``.
+        :param token: A bearer token, or a function returning one: a management token, or a user's me
+            token for ``client.me``.
+        :param client_credentials: A service account's, exchanged at ``issuer`` for a management token.
+        :param issuer: The instance's issuer. Default: ``PONTIVE_ISSUER``.
+        :param region: ``us``, ``eu`` or ``au``. Default: the secret key's, then ``PONTIVE_REGION``, then
+            the issuer's.
+        :param management_url: Overrides ``https://api.{region}.pontive.com``, for a proxy or a
+            non-production Pontive. Default: ``PONTIVE_MANAGEMENT_URL``.
+        :param authz_url: Overrides the authorization host.
+        :param ingest_url: Overrides the usage ingestion host.
+        :param instance_id: Sent as ``X-Pontive-Instance-ID``; a secret key needs none.
+        :param max_retries: How many times a 429, a 5xx or a network failure is retried, when the call
+            is safe to repeat.
+        :param timeout: Seconds each attempt may take.
+        :param http_client: The ``httpx.Client`` to send with.
+        :param env: The environment to fall back to. Default: ``os.environ``.
+        """
+        super().__init__(
+            SyncCore(
+                _config(
+                    secret_key=secret_key,
+                    token=token,
+                    client_credentials=client_credentials,
+                    issuer=issuer,
+                    region=region,
+                    management_url=management_url,
+                    authz_url=authz_url,
+                    ingest_url=ingest_url,
+                    instance_id=instance_id,
+                    max_retries=max_retries,
+                    timeout=timeout,
+                    http=HttpClients(http_client, None),
+                    env=env,
+                )
+            )
+        )
+
+
+class AsyncPontive(AsyncNamespaces):
+    """
+    :class:`Pontive` for asyncio: every method is awaited, and a list is
+    awaited for its first page or iterated with ``async for``. Pass
+    ``http_client`` (an ``httpx.AsyncClient``) to reuse connections.
+    """
+
+    def __init__(
+        self,
+        *,
+        secret_key: str | None = None,
+        token: str | Callable[[], str] | Callable[[], Awaitable[str]] | None = None,
+        client_credentials: ClientCredentials | None = None,
+        issuer: str | None = None,
+        region: str | None = None,
+        management_url: str | None = None,
+        authz_url: str | None = None,
+        ingest_url: str | None = None,
+        instance_id: str | None = None,
+        max_retries: int = 2,
+        timeout: float = DEFAULT_TIMEOUT,
+        http_client: httpx.AsyncClient | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(
+            AsyncCore(
+                _config(
+                    secret_key=secret_key,
+                    token=token,
+                    client_credentials=client_credentials,
+                    issuer=issuer,
+                    region=region,
+                    management_url=management_url,
+                    authz_url=authz_url,
+                    ingest_url=ingest_url,
+                    instance_id=instance_id,
+                    max_retries=max_retries,
+                    timeout=timeout,
+                    http=HttpClients(None, http_client),
+                    env=env,
+                )
+            )
+        )
