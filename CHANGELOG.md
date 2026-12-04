@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/pontivehq/pontive-python/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* **management:** billing's operations take and return typed dicts ([f9a846e](https://github.com/pontivehq/pontive-python/commit/f9a846e8094c288be8eaa80be99e9217be930f02))
+
 ## [0.2.0](https://github.com/pontivehq/pontive-python/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
