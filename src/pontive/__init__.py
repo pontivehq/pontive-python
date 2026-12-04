@@ -5,6 +5,7 @@ Pontive SDK for Python.
 - :class:`ServerAuth`: server-side sessions for web apps (sign-in, a sealed session cookie, safe refresh).
 - :class:`AuthorizationClient`: permission checks and listings for a verified principal.
 - :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``).
+- :class:`Platform` and :class:`AsyncPlatform`: the platform API client (``pontive.platform``).
 
 Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, ``pontive.mcp``.
 """
@@ -29,6 +30,7 @@ from .organization import (
     Organization,
     switch_organization_path,
 )
+from .platform import AsyncPlatform, Platform
 from .resource_server import (
     ApiScope,
     ApiScopeTool,
@@ -59,6 +61,7 @@ __all__ = [
     "AccessibleResourcePage",
     "ApiScope",
     "ApiScopeTool",
+    "AsyncPlatform",
     "AsyncPontive",
     "AuthRequest",
     "AuthResponse",
@@ -72,6 +75,7 @@ __all__ = [
     "ManagementCredential",
     "MetadataFetch",
     "Organization",
+    "Platform",
     "Pontive",
     "PontiveError",
     "Principal",

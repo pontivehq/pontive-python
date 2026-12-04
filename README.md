@@ -297,11 +297,27 @@ list is awaited for its first page or walked with `async for`.
 - **Billing** is typed like the rest: `client.billing.customers.create({"name":
   "Acme"})` takes a `CreateCustomerRequest` and returns a `Customer`
   (TypedDicts).
-- Not in this client: the platform API (`api.pontive.com`: workspaces,
-  projects, instances).
-
 The client is generated from the management API's OpenAPI documents;
 `pontive/management/_generated` is not edited by hand.
+
+### The platform API
+
+`pontive.Platform()` (and `AsyncPlatform()`) calls `api.pontive.com`: your
+workspace, its projects, instances, members, invitations, domains and
+webhooks, and each instance's secret keys. It takes a **workspace secret key**
+(`pontive_wsk_…`, for CI, Terraform and provisioning) or a **personal access
+token** (`pontive_pat_…`, for your own scripts), from `workspace_key=` /
+`token=` or `PONTIVE_WORKSPACE_KEY` / `PONTIVE_ACCESS_TOKEN`. Either reaches
+one workspace, with its role there.
+
+```python
+platform = pontive.Platform()
+instance = platform.instances.create({"project_id": "proj_…", "environment": "non_production", "name": "preview-42"})
+key = platform.instances.create_secret_key(instance["id"], {"name": "ci", "role": "developer"})
+client = pontive.Pontive(secret_key=key["value"])  # that instance's management API
+```
+
+`platform_url=` / `PONTIVE_PLATFORM_URL` points it at another installation.
 
 ## Environment
 
