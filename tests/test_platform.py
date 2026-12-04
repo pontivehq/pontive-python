@@ -46,12 +46,12 @@ def test_a_personal_access_token_and_another_installation_from_the_environment()
 
 
 def test_an_instance_secret_key_and_a_refusal() -> None:
-    rec = Recorder(status=201, body={"object": "secret_key", "id": "key_1", "value": "pontive_sk_test_us_x"})
+    rec = Recorder(status=201, body={"object": "secret_key", "id": "key_1", "value": "pontive_sk_sandbox_us_x"})
     platform = Platform(
         workspace_key="pontive_wsk_abc", env={}, http_client=httpx.Client(transport=httpx.MockTransport(rec))
     )
     key = platform.instances.create_secret_key("inst_1", {"name": "ci", "role": "developer"})
-    assert key["value"] == "pontive_sk_test_us_x"
+    assert key["value"] == "pontive_sk_sandbox_us_x"
     assert rec.calls[0].url.path == "/v1/instances/inst_1/secret-keys"
 
     refused = Recorder(status=403, body={"error": {"type": "forbidden", "code": "credential_refused", "message": "no"}})

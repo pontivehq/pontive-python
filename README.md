@@ -312,7 +312,7 @@ one workspace, with its role there.
 
 ```python
 platform = pontive.Platform()
-instance = platform.instances.create({"project_id": "proj_…", "environment": "non_production", "name": "preview-42"})
+instance = platform.instances.create({"project_id": "proj_…", "environment": "sandbox", "name": "preview-42"})
 key = platform.instances.create_secret_key(instance["id"], {"name": "ci", "role": "developer"})
 client = pontive.Pontive(secret_key=key["value"])  # that instance's management API
 ```

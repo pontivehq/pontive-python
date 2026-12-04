@@ -19,7 +19,7 @@ from pontive.management import (
     secret_key_region,
 )
 
-KEY = "pontive_sk_test_eu_abcdefghijklmnopqrstuvwxyz012345"
+KEY = "pontive_sk_sandbox_eu_abcdefghijklmnopqrstuvwxyz012345"
 API = "https://api.test.example"
 
 Handler = Callable[[httpx.Request, int], httpx.Response]
@@ -63,19 +63,21 @@ def test_hosts_come_from_the_secret_keys_region() -> None:
         "https://authz.eu.pontive.com/access/v1/evaluation",
         "https://ingest.eu.pontive.com/v1/usage/events",
     ]
-    assert secret_key_region("pontive_sk_live_au_x") == "au"
+    assert secret_key_region("pontive_sk_au_x") == "au"
+    assert secret_key_region("pontive_sk_sandbox_us_x") == "us"
+    assert secret_key_region("pontive_sk_live_au_x") is None
     assert secret_key_region("sk_live_x") is None
 
 
 def test_config_falls_back_to_the_environment() -> None:
     rec = Recorder(lambda r, n: reply(200, {}))
     c = Pontive(
-        env={"PONTIVE_SECRET_KEY": "pontive_sk_live_au_k", "PONTIVE_INSTANCE_ID": "inst_1"},
+        env={"PONTIVE_SECRET_KEY": "pontive_sk_au_k", "PONTIVE_INSTANCE_ID": "inst_1"},
         http_client=httpx.Client(transport=httpx.MockTransport(rec)),
     )
     c.users.get("usr_1")
     assert rec.calls[0].url.host == "api.au.pontive.com"
-    assert rec.calls[0].headers["authorization"] == "Bearer pontive_sk_live_au_k"
+    assert rec.calls[0].headers["authorization"] == "Bearer pontive_sk_au_k"
     assert rec.calls[0].headers["x-pontive-instance-id"] == "inst_1"
 
 

@@ -17,12 +17,12 @@ from ..errors import ConfigurationError
 from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
 from ._generated.namespaces import AsyncNamespaces, Namespaces
 
-_SECRET_KEY = re.compile(r"^pontive_sk_(?:test|live)_([a-z0-9]+)_")
+_SECRET_KEY = re.compile(r"^pontive_sk_(?:sandbox_)?([a-z]{2})_")
 _ISSUER_REGION = re.compile(r"(?:^|\.)auth\.([a-z0-9]+)\.", re.IGNORECASE)
 
 
 def secret_key_region(key: str) -> str | None:
-    """The region a secret key names: ``pontive_sk_live_us_…`` → ``us``."""
+    """The region a secret key names: ``pontive_sk_us_…`` or ``pontive_sk_sandbox_us_…`` → ``us``."""
     m = _SECRET_KEY.match(key.strip())
     return m.group(1) if m else None
 
@@ -157,8 +157,8 @@ class Pontive(Namespaces):
             domain that serves ``client.me`` (called with the user's me token). Default: ``PONTIVE_ISSUER``.
         :param region: ``us``, ``eu`` or ``au``. Default: the secret key's, then ``PONTIVE_REGION``, then
             the issuer's.
-        :param management_url: Overrides ``https://api.{region}.pontive.com``, for a proxy or a
-            non-production Pontive. Default: ``PONTIVE_MANAGEMENT_URL``.
+        :param management_url: Overrides ``https://api.{region}.pontive.com``, for a proxy or
+            another Pontive deployment. Default: ``PONTIVE_MANAGEMENT_URL``.
         :param authz_url: Overrides the authorization host.
         :param ingest_url: Overrides the usage ingestion host.
         :param instance_id: Sent as ``X-Pontive-Instance-ID``; a secret key needs none.
