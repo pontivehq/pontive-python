@@ -10,6 +10,7 @@ import pytest
 from joserfc.jwk import RSAKey
 
 from pontive import BearerError, ClientCredentials, MetadataFetch, ResourceServer
+from pontive._jwt import KeySetCache
 from tests.conftest import Clock
 from tests.issuer import CLIENT_ID, ISSUER, RESOURCE, MockIssuer
 
@@ -191,6 +192,48 @@ class TestVerify:
         with pytest.raises(BearerError):
             rs.verify_token(issuer.sign(claims, key=new, kid="junk"))
         assert issuer.count("/oauth2/jwks.json") == 3
+
+    def test_a_request_that_read_the_old_set_sees_a_fetch_that_finished_meanwhile(
+        self, issuer: MockIssuer, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Two requests after a rotation: the first reads the old set and misses
+        # the new kid; before it checks the cooldown, the second fetches the
+        # new set. The first is within the cooldown and must use that set.
+        rs = make_rs(issuer)
+        rs.verify_token(issuer.access_token())
+        clock.advance(31)
+        new = RSAKey.generate_key(2048, parameters={"kid": "k2"}, private=True)
+        issuer.published = [new]
+        claims = {"iss": ISSUER, "sub": "usr_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
+        token = issuer.sign(claims, key=new, kid="k2")
+
+        original = KeySetCache.candidates
+        raced = False
+
+        def candidates(cache: KeySetCache, header: Any) -> list[Any]:
+            nonlocal raced
+            keys = original(cache, header)
+            if not raced:
+                raced = True
+                assert keys == []
+                assert rs.verify_token(token).sub == "usr_1"  # the other request
+            return keys
+
+        monkeypatch.setattr(KeySetCache, "candidates", candidates)
+        assert rs.verify_token(token).sub == "usr_1"
+        assert issuer.count("/oauth2/jwks.json") == 2
+
+    def test_an_older_fetch_never_replaces_newer_keys(self, issuer: MockIssuer) -> None:
+        old = {"keys": [issuer.key.as_dict(private=False)]}
+        new_key = RSAKey.generate_key(2048, parameters={"kid": "k2"}, private=True)
+        new = {"keys": [new_key.as_dict(private=False)]}
+        cache = KeySetCache()
+        before_rotation = cache.begin()
+        after_rotation = cache.begin()
+        cache.store(new, after_rotation)
+        cache.store(old, before_rotation)  # a slow refresh that read the set first
+        assert cache.candidates({"alg": "RS256", "kid": "k2"})
+        assert not cache.candidates({"alg": "RS256", "kid": "k1"})
 
     def test_stale_keys_still_verify_while_the_issuer_is_down(self, issuer: MockIssuer, clock: Clock) -> None:
         rs = make_rs(issuer)

@@ -108,11 +108,12 @@ class Oidc:
             return self._key_sets.setdefault(uri, KeySetCache())
 
     def _fetch_keys(self, uri: str, cache: KeySetCache) -> Flow[None]:
+        fetch = cache.begin()
         res = yield _http.request("GET", uri)
         if not res.is_success:
             raise PontiveError(f"JWKS fetch failed for {uri}: {res.status_code}")
         try:
-            cache.store(_http.json_body(res, f"JWKS {uri}"))
+            cache.store(_http.json_body(res, f"JWKS {uri}"), fetch)
         except ValueError as err:
             raise PontiveError(f"JWKS {uri}: {err}") from err
 
@@ -147,8 +148,12 @@ class Oidc:
                     raise
                 logger.warning("[pontive] could not refresh the signing keys; using the cached set: %s", err)
         keys = cache.candidates(header)
-        if not keys and cache.may_refetch():
-            yield from self._fetch_keys(disc.jwks_uri, cache)
+        if not keys:
+            # Within the cooldown another request has just fetched the set,
+            # perhaps after this one read it: read it again either way, or a
+            # burst of requests after a rotation refuses tokens the new key signed.
+            if cache.may_refetch():
+                yield from self._fetch_keys(disc.jwks_uri, cache)
             keys = cache.candidates(header)
         if not keys:
             raise TokenInvalid("no key in the issuer's set matches the token")

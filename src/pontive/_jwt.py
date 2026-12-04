@@ -153,6 +153,10 @@ class KeySetCache:
         self._lock = threading.Lock()
         self._keys: list[tuple[dict[str, Any], Key]] = []
         self._fetched_at: float | None = None
+        # Fetches are numbered as they begin; a fetch that began before the
+        # stored set was fetched never replaces it.
+        self._started = 0
+        self._stored = 0
 
     @property
     def has_keys(self) -> bool:
@@ -164,7 +168,18 @@ class KeySetCache:
     def may_refetch(self) -> bool:
         return self._fetched_at is None or now() - self._fetched_at >= JWKS_COOLDOWN_SECONDS
 
-    def store(self, document: Any) -> None:
+    def begin(self) -> int:
+        """Numbers a fetch that is about to start; pass the number to :meth:`store`."""
+        with self._lock:
+            self._started += 1
+            return self._started
+
+    def store(self, document: Any, fetch: int) -> None:
+        """
+        Keeps the keys of ``document``, read by fetch number ``fetch``, unless
+        a fetch that began later already stored its own: a refresh that read
+        the set before a rotation never puts the old keys back.
+        """
         jwks = document.get("keys") if isinstance(document, dict) else None
         if not isinstance(jwks, list):
             raise ValueError("the JWKS document has no keys array")
@@ -180,8 +195,10 @@ class KeySetCache:
             except (JoseError, ValueError, TypeError):
                 continue  # A key this verifier cannot use is skipped, as jose does.
         with self._lock:
-            self._keys = keys
-            self._fetched_at = now()
+            if fetch > self._stored:
+                self._keys = keys
+                self._fetched_at = now()
+                self._stored = fetch
 
     def candidates(self, header: Mapping[str, Any]) -> list[Key]:
         """The keys that could have signed a token with this header."""
