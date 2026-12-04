@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/pontivehq/pontive-python/compare/v0.3.0...v0.4.0) (2026-12-04)
+
+
+### Features
+
+* billing currencies and the end customer's customers are paged lists ([ebffdac](https://github.com/pontivehq/pontive-python/commit/ebffdac02b7e9ce172f3d50c37590e8deecca086))
+
+
+### Bug Fixes
+
+* a burst of requests after a key rotation never refuses a token the new key signed ([48ec89b](https://github.com/pontivehq/pontive-python/commit/48ec89b14d77b7df6f12f4a7c5e931bf54262239))
+
 ## [0.3.0](https://github.com/pontivehq/pontive-python/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
