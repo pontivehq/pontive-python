@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/pontivehq/pontive-python/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### Features
+
+* **platform:** regenerated for the sandbox environment and the workspace audit log ([50571e7](https://github.com/pontivehq/pontive-python/commit/50571e73b267d0e0d44caf06f3c9a9557c403c45))
+
+
+### Bug Fixes
+
+* **management:** an invoice's test flag reads true in a sandbox instance ([cb57d32](https://github.com/pontivehq/pontive-python/commit/cb57d327a79d270994718008b013bd7e2e1d1f1d))
+* **management:** read the region from the sandbox and production secret key shapes ([a960255](https://github.com/pontivehq/pontive-python/commit/a96025574f83706d060f8b66bfd1e8092a119ed7))
+
 ## [0.6.0](https://github.com/pontivehq/pontive-python/compare/v0.5.0...v0.6.0) (2026-12-04)
 
 
