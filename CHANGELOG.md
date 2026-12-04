@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/pontivehq/pontive-python/compare/v0.5.0...v0.6.0) (2026-12-04)
+
+
+### Features
+
+* **management:** the login ID policy is authn.login_id_policy ([ba13988](https://github.com/pontivehq/pontive-python/commit/ba139889a51278ee7c6ee04139cf9aa519d26763))
+
+
+### Bug Fixes
+
+* **management:** billing event names carry no billing. prefix in the generated docs ([95ad2ab](https://github.com/pontivehq/pontive-python/commit/95ad2ab71565307baf23a71c87a04a6f8cce5815))
+
 ## [0.5.0](https://github.com/pontivehq/pontive-python/compare/v0.4.0...v0.5.0) (2026-12-04)
 
 
