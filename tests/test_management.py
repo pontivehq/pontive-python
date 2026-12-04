@@ -57,7 +57,7 @@ def test_hosts_come_from_the_secret_keys_region() -> None:
     c = Pontive(secret_key=KEY, env={}, http_client=httpx.Client(transport=httpx.MockTransport(rec)))
     c.users.get("usr_1")
     c.authz.evaluate_access({})
-    c.billing.usage.create_events({"events": []})
+    c.billing.usage.create_events([{"event_type": "api_call"}])
     assert [str(r.url) for r in rec.calls] == [
         "https://api.eu.pontive.com/v1/users/usr_1",
         "https://authz.eu.pontive.com/access/v1/evaluation",

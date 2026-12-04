@@ -294,8 +294,9 @@ list is awaited for its first page or walked with `async for`.
   `details` and `request_id`. No answer at all is `APIConnectionError`.
 - **Headers.** `request_options={"on_response": callback}` sees each response,
   for a header such as the `ETag` an `if_match=` update needs.
-- **Billing** operations take and return open dicts until the API documents
-  their shapes.
+- **Billing** is typed like the rest: `client.billing.customers.create({"name":
+  "Acme"})` takes a `CreateCustomerRequest` and returns a `Customer`
+  (TypedDicts).
 - Not in this client: the platform API (`api.pontive.com`: workspaces,
   projects, instances).
 
