@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/pontivehq/pontive-python/compare/v0.4.0...v0.5.0) (2026-12-04)
+
+
+### Features
+
+* **management:** the Customer's access replaces the subject state ([7c07fa5](https://github.com/pontivehq/pontive-python/commit/7c07fa5cd7864424014c37dec542eca88c20a173))
+* the platform API client, pontive.Platform and AsyncPlatform ([6b4c1db](https://github.com/pontivehq/pontive-python/commit/6b4c1dbd2be8bcc764587453f8d4cc2562ea20fd))
+
 ## [0.4.0](https://github.com/pontivehq/pontive-python/compare/v0.3.0...v0.4.0) (2026-12-04)
 
 
