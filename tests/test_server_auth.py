@@ -180,7 +180,7 @@ class TestSignIn:
 
         session = auth.get_session(jar.header)
         assert session is not None
-        assert session.user.id == "usr_1"
+        assert session.user.id == "user_1"
         assert session.user.name == "Ada Lovelace"
         assert session.user.email_verified
         assert session.session_id == "sid_1"
@@ -546,18 +546,18 @@ class TestBrowserMode:
         token = issuer.access_token(aud=CLIENT_ID, org_id="org_1", permissions=["a"], sid="s1")
         session = auth.get_session(f"{ACCESS_COOKIE}={token}")
         assert session is not None
-        assert (session.user.id, session.user.email, session.user.name) == ("usr_1", "ada@example.com", "Ada Lovelace")
+        assert (session.user.id, session.user.email, session.user.name) == ("user_1", "ada@example.com", "Ada Lovelace")
         assert session.organization is not None and session.organization.permissions == ("a",)
         assert session.session_id == "s1"
         assert auth.handle(req("/api/auth/login")) is None
 
     def test_profile_once_per_token_and_sub_from_the_token(self, issuer: MockIssuer) -> None:
         auth = self.browser(issuer)
-        issuer.userinfo = {"sub": "usr_evil", "email": "x@y.z"}
+        issuer.userinfo = {"sub": "user_evil", "email": "x@y.z"}
         token = issuer.access_token(aud=CLIENT_ID)
         for _ in range(3):
             session = auth.get_session(f"{ACCESS_COOKIE}={token}")
-            assert session is not None and session.user.id == "usr_1"
+            assert session is not None and session.user.id == "user_1"
         assert issuer.count("/oauth2/userinfo") == 1
 
     def test_profile_failure_keeps_the_session(self, issuer: MockIssuer) -> None:

@@ -43,11 +43,11 @@ def test_sessions_sync(issuer: MockIssuer, clock: Clock) -> None:
     assert res.status_code == 302 and location_of(res) == "/api/auth/login?returnTo=%2Fme%3Fx%3D1"
     tokens = Tokens(issuer, expires_in=120)
     sign_in(client, tokens)
-    assert client.get("/me", **HOST).json() == {"user": "usr_1", "gen": 1}
+    assert client.get("/me", **HOST).json() == {"user": "user_1", "gen": 1}
     cookie = client.cookies["pontive_session"]
     assert cookie["httponly"] and cookie["secure"] and cookie["samesite"] == "Lax"
     clock.advance(70)
-    assert client.get("/me", **HOST).json() == {"user": "usr_1", "gen": 2}
+    assert client.get("/me", **HOST).json() == {"user": "user_1", "gen": 2}
     assert client.get("/me", **HOST).json()["gen"] == 2
     assert tokens.refreshes() == 1
     out = client.post("/api/auth/logout", **HOST)
@@ -63,13 +63,13 @@ async def test_sessions_async(issuer: MockIssuer) -> None:
     tokens.nonce = params["nonce"]
     await client.get("/api/auth/callback", {"code": "c", "state": params["state"]}, **AHOST)
     res = await client.get("/ame", **AHOST)
-    assert res.status_code == 200 and res.json() == {"user": "usr_1"}
+    assert res.status_code == 200 and res.json() == {"user": "user_1"}
 
 
 def test_bearer(issuer: MockIssuer) -> None:
     client = Client()
     token = issuer.access_token()
-    assert client.get("/files", HTTP_AUTHORIZATION=f"Bearer {token}", **HOST).json() == {"sub": "usr_1"}
+    assert client.get("/files", HTTP_AUTHORIZATION=f"Bearer {token}", **HOST).json() == {"sub": "user_1"}
     res = client.get("/files", **HOST)
     assert res.status_code == 401 and "resource_metadata" in res["WWW-Authenticate"]
     res = client.post("/files", HTTP_AUTHORIZATION=f"Bearer {issuer.access_token(scope='x')}", **HOST)
@@ -82,4 +82,4 @@ async def test_bearer_async(issuer: MockIssuer) -> None:
     client = AsyncClient()
     headers = {"authorization": f"Bearer {issuer.access_token()}"}
     res = await client.post("/afiles", headers=headers, secure=True)
-    assert res.status_code == 200 and res.json() == {"sub": "usr_1", "method": "POST"}
+    assert res.status_code == 200 and res.json() == {"sub": "user_1", "method": "POST"}

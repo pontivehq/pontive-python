@@ -240,7 +240,7 @@ from pontive import AuthorizationClient, ClientCredentials, ResourceRef
 authz = AuthorizationClient(
     management_url="https://api.us.pontive.com",        # the authz host is https://authz.us.pontive.com
     issuer="https://acme.auth.us.pontive.app",          # to exchange client credentials
-    credential=ClientCredentials("svc_...", "..."),     # holds sys:authz:check; or a key, or a function
+    credential=ClientCredentials("sa_...", "..."),     # holds sys:authz:check; or a key, or a function
 )
 
 authz.check(principal, "doc:write", ResourceRef("doc", "doc_1"), scopes=["files:write"])

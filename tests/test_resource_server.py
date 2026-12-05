@@ -30,7 +30,7 @@ class TestVerify:
         rs = make_rs(issuer)
         token = issuer.access_token(org_id="org_1", roles=["admin", 3], permissions=["doc:read"], legacy_user_id="u9")
         p = rs.verify(bearer(token))
-        assert p.sub == "usr_1"
+        assert p.sub == "user_1"
         assert p.kind == "user"
         assert p.client_id == CLIENT_ID
         assert p.org_id == "org_1"
@@ -45,11 +45,11 @@ class TestVerify:
     async def test_async_twin(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer)
         p = await rs.averify_token(issuer.access_token(), scopes=["files:read"])
-        assert p.sub == "usr_1"
+        assert p.sub == "user_1"
 
     def test_kinds_and_agent_instance(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer)
-        assert rs.verify_token(issuer.access_token(sub="svc_1")).kind == "service_account"
+        assert rs.verify_token(issuer.access_token(sub="sa_1")).kind == "service_account"
         agent = rs.verify_token(issuer.access_token(sub="agt_1", agent_instance="run-7"))
         assert (agent.kind, agent.agent_instance) == ("agent", "run-7")
         assert rs.verify_token(issuer.access_token(agent_instance="x")).agent_instance is None
@@ -58,16 +58,16 @@ class TestVerify:
         rs = make_rs(issuer)
         p = rs.verify_token(issuer.access_token(act={"sub": "agt_9", "agent_instance": "i1"}))
         assert p.is_delegated
-        assert p.sub == "usr_1"
+        assert p.sub == "user_1"
         assert p.actor is not None
         assert (p.actor.sub, p.actor.kind, p.actor.agent_instance) == ("agt_9", "agent", "i1")
 
     def test_service_account_conduit_is_not_delegated(self, issuer: MockIssuer) -> None:
-        p = make_rs(issuer).verify_token(issuer.access_token(act={"sub": "svc_api"}))
+        p = make_rs(issuer).verify_token(issuer.access_token(act={"sub": "sa_api"}))
         assert not p.is_delegated
         assert p.actor is not None and p.actor.kind == "service_account"
 
-    @pytest.mark.parametrize("act", [{"sub": "usr_2"}, {"sub": 5}, "agt_1"])
+    @pytest.mark.parametrize("act", [{"sub": "user_2"}, {"sub": 5}, "agt_1"])
     def test_refuses_an_unknown_actor(self, issuer: MockIssuer, act: object) -> None:
         with pytest.raises(BearerError) as err:
             make_rs(issuer).verify_token(issuer.access_token(act=act))
@@ -83,8 +83,8 @@ class TestVerify:
         rs = ResourceServer(
             issuer=[a.issuer, b.issuer + "/"], resource=RESOURCE, http_client=httpx.Client(transport=transport)
         )
-        assert rs.verify_token(b.access_token()).sub == "usr_1"
-        assert rs.verify_token(a.access_token()).sub == "usr_1"
+        assert rs.verify_token(b.access_token()).sub == "user_1"
+        assert rs.verify_token(a.access_token()).sub == "user_1"
 
     def test_refuses_an_unconfigured_issuer_without_fetching(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer)
@@ -94,7 +94,7 @@ class TestVerify:
 
     def test_refuses_a_token_signed_by_another_key(self, issuer: MockIssuer) -> None:
         other = RSAKey.generate_key(2048, parameters={"kid": "k1"}, private=True)
-        token = issuer.sign({"iss": ISSUER, "sub": "usr_1", "aud": RESOURCE, "exp": time.time() + 60}, key=other)
+        token = issuer.sign({"iss": ISSUER, "sub": "user_1", "aud": RESOURCE, "exp": time.time() + 60}, key=other)
         with pytest.raises(BearerError) as err:
             make_rs(issuer).verify_token(token)
         assert err.value.code == "invalid_token"
@@ -103,18 +103,18 @@ class TestVerify:
         rs = make_rs(issuer)
         with pytest.raises(BearerError, match="aud"):
             rs.verify_token(issuer.access_token(aud="https://other.test"))
-        assert rs.verify_token(issuer.access_token(aud=["x", RESOURCE])).sub == "usr_1"
+        assert rs.verify_token(issuer.access_token(aud=["x", RESOURCE])).sub == "user_1"
 
     def test_leeway_on_exp(self, issuer: MockIssuer) -> None:
         token = issuer.access_token(exp=int(time.time()) - 30)
-        assert make_rs(issuer).verify_token(token).sub == "usr_1"
+        assert make_rs(issuer).verify_token(token).sub == "user_1"
         with pytest.raises(BearerError, match="exp"):
             make_rs(issuer, leeway_seconds=0).verify_token(token)
         with pytest.raises(BearerError, match="exp"):
             make_rs(issuer).verify_token(issuer.access_token(exp=int(time.time()) - 120))
 
     def test_nbf_with_the_same_leeway(self, issuer: MockIssuer) -> None:
-        assert make_rs(issuer).verify_token(issuer.access_token(nbf=int(time.time()) + 30)).sub == "usr_1"
+        assert make_rs(issuer).verify_token(issuer.access_token(nbf=int(time.time()) + 30)).sub == "user_1"
         with pytest.raises(BearerError, match="nbf"):
             make_rs(issuer).verify_token(issuer.access_token(nbf=int(time.time()) + 120))
 
@@ -123,7 +123,7 @@ class TestVerify:
             make_rs(issuer).verify_token(issuer.access_token(_typ="JWT"))
         with pytest.raises(BearerError, match="typ"):
             make_rs(issuer).verify_token(issuer.access_token(_typ=None))
-        assert make_rs(issuer).verify_token(issuer.access_token(_typ="application/at+jwt")).sub == "usr_1"
+        assert make_rs(issuer).verify_token(issuer.access_token(_typ="application/at+jwt")).sub == "user_1"
 
     def test_requires_exp_and_sub(self, issuer: MockIssuer) -> None:
         with pytest.raises(BearerError, match="exp"):
@@ -143,7 +143,7 @@ class TestVerify:
         def b64(d: dict[str, Any]) -> str:
             return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
 
-        token = f"{b64({'alg': 'none', 'typ': 'at+jwt'})}.{b64({'iss': ISSUER, 'sub': 'usr_1', 'aud': RESOURCE, 'exp': time.time() + 60})}."
+        token = f"{b64({'alg': 'none', 'typ': 'at+jwt'})}.{b64({'iss': ISSUER, 'sub': 'user_1', 'aud': RESOURCE, 'exp': time.time() + 60})}."
         with pytest.raises(BearerError, match="algorithm"):
             make_rs(issuer).verify_token(token)
 
@@ -158,13 +158,13 @@ class TestVerify:
             make_rs(issuer, algorithms=["none"])
 
     def test_es256_and_ps256(self, issuer: MockIssuer) -> None:
-        claims = {"iss": ISSUER, "sub": "usr_1", "aud": RESOURCE, "exp": int(time.time()) + 60}
+        claims = {"iss": ISSUER, "sub": "user_1", "aud": RESOURCE, "exp": int(time.time()) + 60}
         es = issuer.sign(claims, key=issuer.ec_key, alg="ES256", kid="e1")
-        assert make_rs(issuer).verify_token(es).sub == "usr_1"
+        assert make_rs(issuer).verify_token(es).sub == "user_1"
         rsa_any = RSAKey.import_key(issuer.key.as_dict(private=True) | {"alg": "PS256"})
         issuer.published = [rsa_any]
         ps = issuer.sign(claims, key=rsa_any, alg="PS256")
-        assert make_rs(issuer).verify_token(ps).sub == "usr_1"
+        assert make_rs(issuer).verify_token(ps).sub == "user_1"
         with pytest.raises(BearerError, match="algorithm"):
             make_rs(issuer, algorithms=["RS256"]).verify_token(ps)
 
@@ -181,8 +181,8 @@ class TestVerify:
         clock.advance(31)
         new = RSAKey.generate_key(2048, parameters={"kid": "k2"}, private=True)
         issuer.published = [new]
-        claims = {"iss": ISSUER, "sub": "usr_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
-        assert rs.verify_token(issuer.sign(claims, key=new, kid="k2")).sub == "usr_1"
+        claims = {"iss": ISSUER, "sub": "user_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
+        assert rs.verify_token(issuer.sign(claims, key=new, kid="k2")).sub == "user_1"
         assert issuer.count("/oauth2/jwks.json") == 2
         # A junk kid right after does not refetch: the cooldown holds.
         with pytest.raises(BearerError):
@@ -204,7 +204,7 @@ class TestVerify:
         clock.advance(31)
         new = RSAKey.generate_key(2048, parameters={"kid": "k2"}, private=True)
         issuer.published = [new]
-        claims = {"iss": ISSUER, "sub": "usr_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
+        claims = {"iss": ISSUER, "sub": "user_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
         token = issuer.sign(claims, key=new, kid="k2")
 
         original = KeySetCache.candidates
@@ -216,11 +216,11 @@ class TestVerify:
             if not raced:
                 raced = True
                 assert keys == []
-                assert rs.verify_token(token).sub == "usr_1"  # the other request
+                assert rs.verify_token(token).sub == "user_1"  # the other request
             return keys
 
         monkeypatch.setattr(KeySetCache, "candidates", candidates)
-        assert rs.verify_token(token).sub == "usr_1"
+        assert rs.verify_token(token).sub == "user_1"
         assert issuer.count("/oauth2/jwks.json") == 2
 
     def test_an_older_fetch_never_replaces_newer_keys(self, issuer: MockIssuer) -> None:
@@ -240,8 +240,8 @@ class TestVerify:
         rs.verify_token(issuer.access_token())
         clock.advance(700)
         issuer.fail_jwks = True
-        claims = {"iss": ISSUER, "sub": "usr_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
-        assert rs.verify_token(issuer.sign(claims)).sub == "usr_1"
+        claims = {"iss": ISSUER, "sub": "user_1", "aud": RESOURCE, "exp": int(clock.now()) + 60}
+        assert rs.verify_token(issuer.sign(claims)).sub == "user_1"
 
     def test_no_keys_at_all_is_an_error_not_a_401(self, issuer: MockIssuer) -> None:
         issuer.fail_jwks = True
@@ -252,7 +252,7 @@ class TestVerify:
     async def test_concurrent_async_verifications(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer)
         results = await asyncio.gather(*(rs.averify_token(issuer.access_token()) for _ in range(10)))
-        assert {p.sub for p in results} == {"usr_1"}
+        assert {p.sub for p in results} == {"user_1"}
 
 
 class TestChallenges:
@@ -291,7 +291,7 @@ class TestChallenges:
     def test_roles_and_permissions(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer)
         token = issuer.access_token(roles=["member"], permissions=["doc:read"])
-        assert rs.verify(bearer(token), roles=["member"], permissions=["doc:read"]).sub == "usr_1"
+        assert rs.verify(bearer(token), roles=["member"], permissions=["doc:read"]).sub == "user_1"
         with pytest.raises(BearerError) as err:
             rs.verify(bearer(token), roles=["admin"])
         assert (err.value.status, err.value.code) == (403, "insufficient_permission")
@@ -300,7 +300,7 @@ class TestChallenges:
             rs.verify(bearer(token), permissions=["doc:write"])
 
     def test_authorization_header_value(self, issuer: MockIssuer) -> None:
-        assert make_rs(issuer).verify(f"bearer {issuer.access_token()}").sub == "usr_1"
+        assert make_rs(issuer).verify(f"bearer {issuer.access_token()}").sub == "user_1"
 
     def test_no_resource_metadata_for_a_non_url_identifier(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer, resource="urn:acme:api")
@@ -363,7 +363,7 @@ class TestMetadata:
             issuer,
             metadata_fetch=MetadataFetch(
                 api_id="api_1",
-                credential=ClientCredentials("svc_1", "secret"),
+                credential=ClientCredentials("sa_1", "secret"),
                 management_url="https://api.us.pontive.test/mgmt/v1",
             ),
         )

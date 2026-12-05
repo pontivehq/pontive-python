@@ -27,7 +27,7 @@ AUTHZ = "https://authz.us.pontive.test/access/v1"
 
 def principal(**kw: Any) -> Principal:
     base: dict[str, Any] = {
-        "sub": "usr_1",
+        "sub": "user_1",
         "kind": "user",
         "client_id": "app_1",
         "roles": (),
@@ -77,7 +77,7 @@ class TestCheck:
         assert str(request.url) == f"{AUTHZ}/evaluation"
         assert request.headers["authorization"] == "Bearer sk_test"
         assert body == {
-            "subject": {"type": "user", "id": "usr_1"},
+            "subject": {"type": "user", "id": "user_1"},
             "action": {"name": "doc:read"},
             "resource": {"type": "doc", "id": "doc_1"},
         }
@@ -89,7 +89,7 @@ class TestCheck:
         assert await client(authz).acheck(DELEGATED, "doc:read", ResourceRef("doc", "d"), scopes=["docs:read"])
         body = authz.calls[0][1]
         assert body["subject"] == {"type": "token", "id": "the.access.token"}
-        assert "usr_1" not in json.dumps(body)
+        assert "user_1" not in json.dumps(body)
         assert "the.access.token" not in str(authz.calls[0][2].url)
 
     def test_hosts(self) -> None:
@@ -142,7 +142,7 @@ class TestCheck:
         c = AuthorizationClient(
             management_url="https://api.us.pontive.test/v1",
             issuer=ISSUER + "/",
-            credential=ClientCredentials("svc_1", "s"),
+            credential=ClientCredentials("sa_1", "s"),
             http_client=httpx.Client(transport=transport),
         )
         c.check(principal(), "p", ResourceRef("doc", "d"))

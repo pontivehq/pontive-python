@@ -37,7 +37,7 @@ class TestResourceServer:
     def test_principal(self, issuer: MockIssuer) -> None:
         client = rs_app(issuer)
         res = client.get("/files", headers={"authorization": f"Bearer {issuer.access_token()}"})
-        assert res.status_code == 200 and res.json() == {"sub": "usr_1"}
+        assert res.status_code == 200 and res.json() == {"sub": "user_1"}
 
     def test_challenges(self, issuer: MockIssuer) -> None:
         client = rs_app(issuer)
@@ -98,7 +98,7 @@ class TestSessions:
         assert client.get("/me").json() == {"user": None, "gen": None}
         assert client.get("/private").status_code == 401
         sign_in(client, Tokens(issuer))
-        assert client.get("/me").json() == {"user": "usr_1", "gen": 1}
+        assert client.get("/me").json() == {"user": "user_1", "gen": 1}
         assert client.get("/private").json() == {"email": "ada@example.com"}
         out = client.get("/api/auth/logout")
         assert out.status_code == 302 and "/oauth2/logout" in location_of(out)

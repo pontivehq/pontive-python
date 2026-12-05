@@ -32,7 +32,7 @@ from .http import AuthResponse, HeadersLike
 
 PrincipalKind = Literal["user", "service_account", "agent"]
 
-_KINDS: dict[str, PrincipalKind] = {"usr": "user", "svc": "service_account", "agt": "agent"}
+_KINDS: dict[str, PrincipalKind] = {"user": "user", "sa": "service_account", "agt": "agent"}
 
 PRM_PATH = "/.well-known/oauth-protected-resource"
 AS_PATH = "/.well-known/oauth-authorization-server"
@@ -51,7 +51,7 @@ _logger = logging.getLogger("pontive")
 class PrincipalActor:
     """Who acts for the subject, from the token's ``act`` claim (RFC 8693 §4.1)."""
 
-    #: ``agt_…`` for an agent acting for its delegator; ``svc_…`` for an API's backend calling downstream for the user.
+    #: ``agt_…`` for an agent acting for its delegator; ``sa_…`` for an API's backend calling downstream for the user.
     sub: str
     kind: Literal["agent", "service_account"]
     #: The agent's running copy, when it named one.
@@ -70,7 +70,7 @@ class Principal:
     principal: check by token with :class:`~pontive.AuthorizationClient`.
     """
 
-    #: ``usr_…``, ``svc_…`` or ``agt_…``: whom the token speaks for.
+    #: ``user_…``, ``sa_…`` or ``agt_…``: whom the token speaks for.
     sub: str
     #: From the sub's id prefix. A delegated token's subject is a user.
     kind: PrincipalKind
@@ -371,7 +371,7 @@ class ResourceServer:
             instance = act.get("agent_instance")
             actor = PrincipalActor(actor_sub, "agent", instance if isinstance(instance, str) else None)
             delegated = True
-        elif actor_sub and actor_sub.startswith("svc_"):
+        elif actor_sub and actor_sub.startswith("sa_"):
             actor = PrincipalActor(actor_sub, "service_account")
         elif actor_sub or act is not None:
             # An act this server does not know how to evaluate: refuse it rather

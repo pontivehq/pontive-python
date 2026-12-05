@@ -69,10 +69,10 @@ def test_sessions(issuer: MockIssuer, clock: Clock) -> None:
     tokens.nonce = params["nonce"]
     cb = client.get(f"/api/auth/callback?code=c&state={params['state']}", **base)
     assert location_of(cb) == "https://app.acme.test/me"
-    assert client.get("/me", **base).json == {"user": "usr_1", "gen": 1}
+    assert client.get("/me", **base).json == {"user": "user_1", "gen": 1}
     clock.advance(70)
     refreshed = client.get("/me", **base)
-    assert refreshed.json == {"user": "usr_1", "gen": 2}
+    assert refreshed.json == {"user": "user_1", "gen": 2}
     assert any(c.startswith("pontive_session=") for c in refreshed.headers.getlist("Set-Cookie"))
     assert client.get("/me", **base).get_json(force=True)["gen"] == 2
     assert tokens.refreshes() == 1
@@ -83,7 +83,7 @@ def test_bearer(issuer: MockIssuer) -> None:
     client = make_app(issuer).test_client()
     token = issuer.access_token()
     for path in ("/files", "/async-files"):
-        assert client.get(path, headers={"Authorization": f"Bearer {token}"}).json == {"sub": "usr_1"}
+        assert client.get(path, headers={"Authorization": f"Bearer {token}"}).json == {"sub": "user_1"}
         res = client.get(path)
         assert res.status_code == 401 and res.get_json(force=True)["error"] == "unauthorized"
         assert "resource_metadata" in res.headers["WWW-Authenticate"]

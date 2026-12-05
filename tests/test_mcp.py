@@ -19,7 +19,7 @@ async def test_verifier_carries_the_principal(issuer: MockIssuer) -> None:
     access = await TokenVerifier(rs).verify_token(token)
     assert isinstance(access, PontiveAccessToken)
     assert access.client_id == "app_123" and access.scopes == ["openid", "files:read"]
-    assert access.principal.is_delegated and access.principal.sub == "usr_1"
+    assert access.principal.is_delegated and access.principal.sub == "user_1"
     assert access.expires_at == access.principal.claims["exp"] + 60
     assert "principal" not in access.model_dump()
 

@@ -55,11 +55,11 @@ def client(handle: Handler, **kwargs: Any) -> tuple[Pontive, Recorder]:
 def test_hosts_come_from_the_secret_keys_region() -> None:
     rec = Recorder(lambda r, n: reply(200, {}))
     c = Pontive(secret_key=KEY, env={}, http_client=httpx.Client(transport=httpx.MockTransport(rec)))
-    c.users.get("usr_1")
+    c.users.get("user_1")
     c.authz.evaluate_access({})
     c.billing.usage.create_events([{"event_type": "api_call"}])
     assert [str(r.url) for r in rec.calls] == [
-        "https://api.eu.pontive.com/v1/users/usr_1",
+        "https://api.eu.pontive.com/v1/users/user_1",
         "https://authz.eu.pontive.com/access/v1/evaluation",
         "https://ingest.eu.pontive.com/v1/usage/events",
     ]
@@ -72,13 +72,13 @@ def test_hosts_come_from_the_secret_keys_region() -> None:
 def test_config_falls_back_to_the_environment() -> None:
     rec = Recorder(lambda r, n: reply(200, {}))
     c = Pontive(
-        env={"PONTIVE_SECRET_KEY": "pontive_sk_au_k", "PONTIVE_INSTANCE_ID": "inst_1"},
+        env={"PONTIVE_SECRET_KEY": "pontive_sk_au_k", "PONTIVE_INSTANCE_ID": "ins_1"},
         http_client=httpx.Client(transport=httpx.MockTransport(rec)),
     )
-    c.users.get("usr_1")
+    c.users.get("user_1")
     assert rec.calls[0].url.host == "api.au.pontive.com"
     assert rec.calls[0].headers["authorization"] == "Bearer pontive_sk_au_k"
-    assert rec.calls[0].headers["x-pontive-instance-id"] == "inst_1"
+    assert rec.calls[0].headers["x-pontive-instance-id"] == "ins_1"
 
 
 def test_config_errors() -> None:
@@ -92,7 +92,7 @@ def test_config_errors() -> None:
 
 
 def test_a_get_sends_the_key_escapes_and_decodes() -> None:
-    c, rec = client(lambda r, n: reply(200, {"id": "usr_1", "email": "a@example.com"}))
+    c, rec = client(lambda r, n: reply(200, {"id": "user_1", "email": "a@example.com"}))
     user = c.users.get("a/b c")
     assert user["email"] == "a@example.com"
     assert rec.calls[0].url.raw_path == b"/v1/users/a%2Fb%20c"
@@ -118,13 +118,13 @@ def test_a_503_is_retried_with_the_same_idempotency_key() -> None:
         lambda r, n: (
             reply(503, {"error": {"code": "service_unavailable"}}, {"retry-after": "1"})
             if n < 3
-            else reply(201, {"id": "cust_1"})
+            else reply(201, {"id": "cus_1"})
         )
     )
     waits: list[float] = []
     c._core.config.sleep = waits.append
     customer = c.billing.customers.create({"name": "Acme"})
-    assert customer["id"] == "cust_1"
+    assert customer["id"] == "cus_1"
     keys = [r.headers["x-idempotency-key"] for r in rec.calls]
     assert len(keys) == 3
     assert len(set(keys)) == 1
@@ -138,15 +138,15 @@ def test_a_post_without_a_key_is_retried_only_on_a_429() -> None:
     status = {"value": 500}
     c, rec = client(lambda r, n: reply(status["value"], {"error": {"code": "x"}}))
     with pytest.raises(Exception, match="500"):
-        c.users.unlock("usr_1")
+        c.users.unlock("user_1")
     assert len(rec.calls) == 1
     status["value"] = 429
     with pytest.raises(RateLimitError):
-        c.users.unlock("usr_1")
+        c.users.unlock("user_1")
     assert len(rec.calls) == 4
     status["value"] = 503
     with pytest.raises(Exception, match="503"):
-        c.users.get("usr_1", request_options={"max_retries": 0})
+        c.users.get("user_1", request_options={"max_retries": 0})
     assert len(rec.calls) == 5
 
 
@@ -180,7 +180,7 @@ def test_errors_carry_the_envelope() -> None:
     assert "invalid_email" in str(err)
     nf, _ = client(lambda r, n: reply(404, {"error": {"code": "not_found"}}))
     with pytest.raises(NotFoundError):
-        nf.users.get("usr_x")
+        nf.users.get("user_x")
 
 
 def test_a_network_failure_is_a_connection_error() -> None:
@@ -189,7 +189,7 @@ def test_a_network_failure_is_a_connection_error() -> None:
 
     c, rec = client(fail)
     with pytest.raises(APIConnectionError):
-        c.users.get("usr_1")
+        c.users.get("user_1")
     assert len(rec.calls) == 3
 
 
@@ -210,21 +210,21 @@ def test_on_response_reads_the_etag_and_files_are_bytes() -> None:
 
 def test_no_content_is_none() -> None:
     c, _ = client(lambda r, n: httpx.Response(204))
-    c.users.delete("usr_1")
+    c.users.delete("user_1")
 
 
 def page_handler(r: httpx.Request, n: int) -> httpx.Response:
     if r.url.params.get("page") == "2":
-        return reply(200, {"data": [{"id": "usr_3"}], "pagination": {"page": 2, "total_pages": 2}})
-    return reply(200, {"data": [{"id": "usr_1"}, {"id": "usr_2"}], "pagination": {"page": 1, "total_pages": 2}})
+        return reply(200, {"data": [{"id": "user_3"}], "pagination": {"page": 2, "total_pages": 2}})
+    return reply(200, {"data": [{"id": "user_1"}, {"id": "user_2"}], "pagination": {"page": 1, "total_pages": 2}})
 
 
 def test_pages_are_walked() -> None:
     c, rec = client(page_handler)
-    assert [u["id"] for u in c.users.list(limit=2)] == ["usr_1", "usr_2", "usr_3"]
+    assert [u["id"] for u in c.users.list(limit=2)] == ["user_1", "user_2", "user_3"]
     assert [dict(r.url.params) for r in rec.calls] == [{"limit": "2"}, {"limit": "2", "page": "2"}]
     first = c.users.list()
-    assert [u["id"] for u in first.data] == ["usr_1", "usr_2"]
+    assert [u["id"] for u in first.data] == ["user_1", "user_2"]
     assert first.has_next_page()
     assert not first.next_page().has_next_page()
 
@@ -266,17 +266,17 @@ def test_client_credentials_are_exchanged_and_renewed_on_a_401() -> None:
         api_calls["n"] += 1
         if r.headers["authorization"] == "Bearer tok1" and api_calls["n"] > 1:
             return reply(401, {"error": {"code": "invalid_token"}})
-        return reply(200, {"id": "usr_1"})
+        return reply(200, {"id": "user_1"})
 
     rec = Recorder(handle)
     c = Pontive(
-        client_credentials=ClientCredentials("svc_1", "s"),
+        client_credentials=ClientCredentials("sa_1", "s"),
         issuer=issuer,
         env={},
         http_client=httpx.Client(transport=httpx.MockTransport(rec)),
     )
-    c.users.get("usr_1")
-    c.users.get("usr_1")
+    c.users.get("user_1")
+    c.users.get("user_1")
     assert issued["n"] == 2
     assert forms[0]["grant_type"] == ["client_credentials"]
     assert forms[0]["resource"] == ["https://api.us.pontive.com"]
@@ -285,7 +285,7 @@ def test_client_credentials_are_exchanged_and_renewed_on_a_401() -> None:
 
 
 def test_me_is_served_on_the_auth_domain() -> None:
-    rec = Recorder(lambda r, n: reply(200, {"id": "usr_1"}))
+    rec = Recorder(lambda r, n: reply(200, {"id": "user_1"}))
     c = Pontive(
         token="me-token",
         issuer="https://login.acme.com/",
@@ -296,7 +296,7 @@ def test_me_is_served_on_the_auth_domain() -> None:
     assert str(rec.calls[0].url) == "https://login.acme.com/v1/me"
     assert rec.calls[0].headers["authorization"] == "Bearer me-token"
     with pytest.raises(ConfigurationError, match="no region"):
-        c.users.get("usr_1")
+        c.users.get("user_1")
     keyed, _ = client(lambda r, n: reply(200, {}))
     with pytest.raises(ConfigurationError, match="issuer"):
         keyed.me.get()
@@ -309,9 +309,9 @@ async def test_the_async_client() -> None:
         calls.append(r)
         if r.url.path == "/v1/users":
             return page_handler(r, len(calls))
-        if r.url.path == "/v1/users/usr_x":
+        if r.url.path == "/v1/users/user_x":
             return reply(404, {"error": {"code": "not_found"}})
-        return reply(200, {"id": "usr_1"})
+        return reply(200, {"id": "user_1"})
 
     c = AsyncPontive(
         secret_key=KEY,
@@ -319,14 +319,14 @@ async def test_the_async_client() -> None:
         env={},
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handle)),
     )
-    user = await c.users.get("usr_1")
-    assert user["id"] == "usr_1"
+    user = await c.users.get("user_1")
+    assert user["id"] == "user_1"
     ids = [u["id"] async for u in c.users.list()]
-    assert ids == ["usr_1", "usr_2", "usr_3"]
+    assert ids == ["user_1", "user_2", "user_3"]
     first = await c.users.list()
     assert len(first.data) == 2
     assert first.has_next_page()
     second = await first.next_page()
     assert not second.has_next_page()
     with pytest.raises(NotFoundError):
-        await c.users.get("usr_x")
+        await c.users.get("user_x")

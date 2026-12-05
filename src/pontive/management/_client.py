@@ -122,7 +122,7 @@ class Pontive(Namespaces):
     its operation ids::
 
         client = pontive.Pontive()  # PONTIVE_SECRET_KEY from the environment
-        user = client.users.get("usr_…")
+        user = client.users.get("user_…")
         for org in client.organizations.list():
             print(org["name"])
 

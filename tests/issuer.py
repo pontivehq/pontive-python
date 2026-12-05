@@ -60,7 +60,7 @@ class MockIssuer:
         now = int(time.time())
         claims: dict[str, Any] = {
             "iss": self.issuer,
-            "sub": "usr_1",
+            "sub": "user_1",
             "aud": RESOURCE,
             "exp": now + 900,
             "iat": now,
@@ -80,7 +80,7 @@ class MockIssuer:
         now = int(time.time())
         claims = {
             "iss": self.issuer,
-            "sub": "usr_1",
+            "sub": "user_1",
             "aud": CLIENT_ID,
             "exp": now + 300,
             "iat": now,
@@ -98,7 +98,7 @@ class MockIssuer:
         """An HS256 token keyed with the RSA public key's JSON, the classic confusion attack."""
         secret = OctKey.import_key(json.dumps(self.key.as_dict(private=False)).encode())
         now = int(time.time())
-        claims = {"iss": self.issuer, "sub": "usr_1", "aud": RESOURCE, "exp": now + 900}
+        claims = {"iss": self.issuer, "sub": "user_1", "aud": RESOURCE, "exp": now + 900}
         header = {"alg": "HS256", "typ": "at+jwt", "kid": "k1"}
         return jws.serialize_compact(header, json.dumps(claims).encode(), secret, algorithms=["HS256"])
 

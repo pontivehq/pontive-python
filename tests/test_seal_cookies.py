@@ -14,7 +14,8 @@ from tests.conftest import Clock
 
 SECRET = "x" * 40
 
-# Sealed by @pontive/server's seal() (jose EncryptJWT), valid until 2126.
+# Sealed by @pontive/server's seal() (jose EncryptJWT), valid until 2126. Its id predates
+# pontive-spec 50; the blob is opaque here.
 NODE_SEALED = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..UhcyDSQfhzrI7GeB.TGhNQAkNyntb5rsJ3N5y1dmlfQzVe-eN4SHA_HdoI3mFxKM5oVwRwe3v3IjxC-CDE186cxPkb0GBv98a3ABh2uzLD-eZkAYea9R9QphVopthJqP7pW8FQsmlaVvcVuhahc35KWFSgM05ZE9SaV_rXXxf8y1HGBGVjL0zjf0fkh5VMl0RrdnaaXH5jWcxDhY.5ebOueAtKAeCUtDa-zpsmA"
 
 
