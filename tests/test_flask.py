@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from flask import Flask
 
 from pontive import ResourceServer, ServerAuth
@@ -55,6 +56,11 @@ def make_app(issuer: MockIssuer) -> Flask:
     async def async_files() -> dict[str, Any]:
         return {"sub": current_principal().sub}
 
+    @app.post("/pay")
+    @require_bearer(rs, permissions=["invoice:pay"])
+    def pay() -> dict[str, Any]:
+        return {"sub": current_principal().sub}
+
     return app
 
 
@@ -92,3 +98,12 @@ def test_bearer(issuer: MockIssuer) -> None:
     meta = client.get("/.well-known/oauth-protected-resource")
     assert meta.status_code == 200 and meta.get_json(force=True)["resource"] == RESOURCE
     assert client.options("/.well-known/oauth-protected-resource").status_code == 204
+
+
+def test_bearer_gated_permission_without_a_key(issuer: MockIssuer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PONTIVE_SECRET_KEY", raising=False)
+    client = make_app(issuer).test_client()
+    token = issuer.access_token(approval_permissions=["invoice:pay"])
+    res = client.post("/pay", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 403
+    assert res.get_json(force=True) == {"error": {"code": "approval_unavailable"}}

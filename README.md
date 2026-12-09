@@ -21,6 +21,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | An API or MCP server that accepts Pontive access tokens | `ResourceServer`, and `pontive.fastapi` / `pontive.flask` / `pontive.django` / `pontive.mcp` |
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
+| A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
 | Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
 
 ## Protect an API
@@ -46,7 +47,8 @@ is a `BearerError` whose `to_response()` is the `401`/`403` with the
 
 `Principal` carries `sub`, `kind` (`user`, `service_account`, `agent`),
 `client_id`, `org_id`, `roles`, `permissions`, `scopes`, `claims` (every claim,
-the claims template's included), `token`, and `is_delegated` with `actor`.
+the claims template's included), `token`, `is_delegated` with `actor`, and
+`approval_permissions` and `approval_scopes` (see [Agent approvals](#agent-approvals)).
 
 > **A delegated token** (`principal.is_delegated`: an agent acting for a user)
 > has the user as `sub` and the agent as `actor`. Its authority is the
@@ -96,28 +98,33 @@ urlpatterns = [*well_known_urls(rs), path("files", files)]
 `require_bearer` also takes `roles=` and `permissions=`: each listed must be in
 the token, or the answer is `403` `insufficient_permission`. They read the
 token's claims, which reflect the organization the token was issued for; for a
-decision on a resource, use the authorization client.
+decision on a resource, use the authorization client. A permission the token
+holds only with a person's approval makes an action check instead, and answers
+`403` `approval_required` until someone approves (see [Agent approvals](#agent-approvals)).
 
 ### MCP servers
 
 ```python
-from mcp.server.mcpserver import MCPServer   # FastMCP in mcp 1.x
-from pontive.mcp import TokenVerifier, auth_settings, current_principal
+from mcp.server.mcpserver import Context, MCPServer   # FastMCP in mcp 1.x
+from pontive.mcp import TokenVerifier, auth_settings, require_tool
 
 rs = ResourceServer(issuer="https://acme.auth.us.pontive.app", resource="https://mcp.acme.com/mcp")
 server = MCPServer("acme-files", token_verifier=TokenVerifier(rs), auth=auth_settings(rs, scopes=["files:read"]))
 
 @server.tool()
-async def read_file(path: str) -> str:
-    principal = current_principal()
-    await rs.aauthorize_tool(principal, "read_file")   # per-tool scopes
+async def write_file(path: str, content: str, ctx: Context) -> str:
+    principal = await require_tool(rs, ctx, "write_file", {"path": path, "content": content})
     ...
 ```
 
-Per-tool scopes come from the API's scopes: pass the dashboard's scopes with
-their `tools` (`scopes=[{"key": "files:read", "tools": [{"name": "read_file"}]}]`),
+`require_tool` holds the call to the scopes that list the tool, and to a
+person's approval when one of them is gated (see [Agent approvals](#agent-approvals));
+a refusal is the tool's error result. Per-tool scopes come from the API's
+scopes: pass the dashboard's scopes with their `tools`
+(`scopes=[{"key": "files:read", "tools": [{"name": "read_file", "title": "Read a file"}]}]`),
 or `metadata_fetch=MetadataFetch(api_id=..., credential=..., management_url=...)`
-to read them, and the metadata, from Pontive. `rs.authorize_tool_calls(principal, body)`
+to read them, and the metadata, from Pontive. `rs.authorize_tool(principal, name, arguments)`
+is the same check without the MCP context, and `rs.authorize_tool_calls(principal, body)`
 checks every `tools/call` in a JSON-RPC body before the transport sees it.
 
 ## Sessions for a web app
@@ -252,7 +259,98 @@ authz.filter_accessible(principal, chunks, lambda c: c.doc_id, resource_type="do
 
 A delegated principal is checked by token, as the user-and-agent pair; anything
 else by subject. A denial is `False`; a refused request raises
-`AuthorizationError` with `status` and `code`.
+`AuthorizationError` with `status` and `code`. An action a person must approve
+first raises `ApprovalRequiredError` (below); `check_batch` answers it per
+item (`CheckDecision`, falsy, with `.approval`), and `filter_accessible` raises
+it, or leaves such items out or keeps them (`on_approval="exclude"` or `"include"`).
+
+## Agent approvals
+
+A customer can require a person's approval before an AI agent or a
+third-party client (Claude, ChatGPT, Cursor) does an action: a permission, or
+an API scope and through it an MCP tool. Pontive's check then answers
+**approval required** with a link to a hosted page where the approver signs in
+and approves or denies; the caller's retry is then allowed, once or for a
+window the approver chooses.
+
+**Action checks.** Pass `approval=` when your server is about to act. Only an
+action check creates the request and spends an approval; any other check, a
+batch or a listing never does.
+
+```python
+from pontive import ApprovalContext, ApprovalRequiredError, details_digest
+
+try:
+    authz.check(
+        principal, "invoice_pay", ResourceRef("invoice", "res_inv42"),
+        approval=ApprovalContext(
+            summary="Pay invoice INV-0042, $2,500.00 to Globex",       # shown to the approver
+            details_digest=details_digest({"invoice": "INV-0042", "amount": 2500}),  # binds a one-call approval
+        ),
+    )
+except ApprovalRequiredError as err:
+    # err.reason: approval_required, approval_denied, approval_expired, or a limit
+    # err.request_id, err.approval_url, err.expires_at, err.retry_after
+    # Answer 403 with err.body(): {"error": {"code", "approval_request_id", "approval_url", "retry_after"}}
+    return JSONResponse(err.body(), status_code=403, headers=err.headers())
+```
+
+Retry the same check once approved: Pontive finds the request by what it is
+bound to (caller, user, organization, action, resource, digest). An action
+check always goes by token, so a third-party client's call meets its rules.
+
+**Permissions in the token.** For a gated caller, a gated root or organization
+permission leaves the token's `permissions` claim and is listed in
+`approval_permissions`. `principal.has_permissions(...)` raises
+`ApprovalRequiredError` for one, and `require_bearer(rs, permissions=[...])`
+makes the action check on the token's organization (or the root): allowed, or
+`403` `approval_required` with the URL.
+
+**Tool gates.** A tool whose scope is in the token's `approval_scopes` is
+gated. `require_tool` (or `rs.authorize_tool`) makes one check by token, with
+the SHA-256 of the tool's arguments as canonical JSON (RFC 8785) and a summary.
+When the MCP client declared URL-mode elicitation, `require_tool` asks it to
+open the approval page, then checks once more; otherwise the tool's error names
+the URL.
+
+```python
+rs = ResourceServer(
+    issuer="https://acme.auth.us.pontive.app",
+    resource="https://mcp.acme.com/mcp",
+    metadata_fetch=MetadataFetch(api_id="api_…", credential=secret_key, management_url="https://api.us.pontive.com"),
+    secret_key=secret_key,                   # holds sys:authz:check; default PONTIVE_SECRET_KEY
+    tool_summaries={"write_file": lambda args: f"Write {args['path']}"},   # default "Call {tool title}"
+)
+```
+
+These are the resource server's only calls besides its keys. Without a secret
+key (or `authorization=AuthorizationClient(...)`), or without the API's id
+(`api_id=`, or `metadata_fetch`'s), a gated call is refused with
+`approval_unavailable`: never allowed.
+
+**Asking first, from an agent (CIBA).** An agent acting for a user can ask
+before it acts, through OpenID CIBA in poll mode:
+
+```python
+from pontive import CibaClient
+
+ciba = CibaClient(issuer="https://acme.auth.us.pontive.app", client_id="agt_…", client_secret="…")
+token = ciba.request_approval(
+    login_hint="user_…", organization_id="org_…",     # or login_hint_token=<the user's access token>
+    permission="invoice_pay", resource=ResourceRef("invoice", "res_inv42"),   # or api_scope=, tool=
+    summary="Pay invoice INV-0042, $2,500.00 to Globex",
+    binding_message="Pay INV-0042, $2,500",
+    audience="https://api.acme.com", scopes=["invoices:write"],
+)
+```
+
+It posts to `/oauth2/bc-authorize`, then polls the token endpoint
+(`authorization_pending`; `slow_down` adds five seconds) until the person
+approves, and returns the delegated token; a denial (`access_denied`) or expiry
+(`expired_token`) raises `TokenEndpointError`. The approval is spent at the
+API's action check, not by holding the token. `start`, `poll`,
+`poll_until_decided` and `cancel` are the steps on their own;
+`client_assertion=` replaces the secret for `private_key_jwt`.
 
 ## Manage your instance
 

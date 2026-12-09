@@ -34,6 +34,8 @@ class Discovery:
     jwks_uri: str
     userinfo_endpoint: str | None = None
     end_session_endpoint: str | None = None
+    #: CIBA's (pontive-spec 51 §9.5).
+    backchannel_authentication_endpoint: str | None = None
 
     @classmethod
     def from_json(cls, data: Any, where: str) -> Discovery:
@@ -45,7 +47,7 @@ class Discovery:
             if not isinstance(value, str) or not value:
                 raise PontiveError(f"OIDC discovery for {where}: {name} is missing")
             fields[name] = value
-        for name in ("userinfo_endpoint", "end_session_endpoint"):
+        for name in ("userinfo_endpoint", "end_session_endpoint", "backchannel_authentication_endpoint"):
             value = data.get(name)
             fields[name] = value if isinstance(value, str) and value else None
         return cls(**fields)

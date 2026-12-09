@@ -41,7 +41,7 @@ from django.urls import URLPattern, path
 from django.views.decorators.csrf import csrf_exempt
 
 from .cookies import parse_cookies
-from .errors import BearerError
+from .errors import ApprovalRequiredError, BearerError
 from .http import AuthRequest, AuthResponse
 from .resource_server import Principal, ResourceServer
 from .server_auth import RefreshOutcome, ServerAuth, Session, is_page_navigation
@@ -227,7 +227,7 @@ def require_bearer(
                     principal: Principal = await rs.averify(
                         request.headers, scopes=scopes, roles=roles, permissions=permissions
                     )
-                except BearerError as err:
+                except (BearerError, ApprovalRequiredError) as err:
                     return to_response(err.to_response())
                 request.principal = principal  # type: ignore[attr-defined]
                 return await view(request, *args, **kwargs)
@@ -237,7 +237,7 @@ def require_bearer(
         def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
             try:
                 principal = rs.verify(request.headers, scopes=scopes, roles=roles, permissions=permissions)
-            except BearerError as err:
+            except (BearerError, ApprovalRequiredError) as err:
                 return to_response(err.to_response())
             request.principal = principal  # type: ignore[attr-defined]
             return view(request, *args, **kwargs)

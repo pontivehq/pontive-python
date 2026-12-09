@@ -36,7 +36,7 @@ from starlette.datastructures import URL
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .errors import BearerError
+from .errors import ApprovalRequiredError, BearerError
 from .http import AuthRequest, AuthResponse
 from .resource_server import Principal, ResourceServer
 from .server_auth import ServerAuth, Session, is_page_navigation
@@ -152,10 +152,15 @@ class BearerHTTPException(HTTPException):
     A :class:`~pontive.BearerError` as FastAPI's exception: the right status
     and ``WWW-Authenticate`` even without :func:`add_resource_server`, whose
     handler also gives it the RFC 6750 body (``error``, ``error_description``).
+
+    An :class:`~pontive.ApprovalRequiredError` too: ``403`` with
+    ``{"error": {"code": "approval_required", "approval_request_id",
+    "approval_url", "retry_after"}}`` (pontive-spec 51 §7.2).
     """
 
-    def __init__(self, error: BearerError) -> None:
-        super().__init__(status_code=error.status, detail=error.body(), headers=error.headers())
+    def __init__(self, error: BearerError | ApprovalRequiredError) -> None:
+        status = error.status if isinstance(error, BearerError) else 403
+        super().__init__(status_code=status, detail=error.body(), headers=error.headers())
         self.error = error
 
 
@@ -169,13 +174,16 @@ def require_bearer(
     """
     A dependency that verifies the bearer token and returns the
     :class:`~pontive.Principal` (also on ``request.state.principal``). Every
-    scope, role and permission listed must be held.
+    scope, role and permission listed must be held. A permission the token
+    holds only with approval (``approval_permissions``) makes the action check,
+    and answers ``403`` ``approval_required`` with the approval URL until a
+    person approves.
     """
 
     async def dependency(request: Request) -> Principal:
         try:
             principal = await rs.averify(request.headers, scopes=scopes, roles=roles, permissions=permissions)
-        except BearerError as err:
+        except (BearerError, ApprovalRequiredError) as err:
             raise BearerHTTPException(err) from None
         request.state.principal = principal
         return principal
@@ -185,7 +193,7 @@ def require_bearer(
 
 async def _bearer_error_handler(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, BearerHTTPException)
-    return JSONResponse(exc.error.body(), status_code=exc.error.status, headers=exc.error.headers())
+    return JSONResponse(exc.error.body(), status_code=exc.status_code, headers=exc.error.headers())
 
 
 def add_resource_server(app: FastAPI, rs: ResourceServer) -> None:

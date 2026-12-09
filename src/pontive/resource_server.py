@@ -5,7 +5,11 @@ instance issued for it (pontive-spec 44 §11), as ``@pontive/server/resource-ser
 :class:`ResourceServer` verifies bearer tokens locally against each issuer's
 keys, answers a missing or failing token with the ``WWW-Authenticate``
 challenge an MCP client follows, and serves the API's protected resource
-metadata (RFC 9728). Per request it calls nothing but the cached JWKS.
+metadata (RFC 9728). Per request it calls nothing but the cached JWKS, with
+one exception (pontive-spec 51 §10): an action an approval rule gates for the
+caller (a permission in the token's ``approval_permissions``, a tool whose
+scope is in its ``approval_scopes``) makes one action check with the
+configured secret key.
 """
 
 from __future__ import annotations
@@ -14,21 +18,29 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Generic, Literal, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypedDict, TypeVar
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from . import _http
+from ._env import env_value
 from ._http import Flow, HttpClients, arun, run
 from ._jwt import DEFAULT_ALGORITHMS, TokenInvalid, check_algorithms, decode_unverified
 from ._management import ManagementCredential, ManagementTokenSource, management_base
 from ._oidc import Oidc
 from ._util import now, string_list, trim_slash
-from .errors import BearerError, ConfigurationError, PontiveError
+from .approval import ApprovalContext, details_digest
+from .errors import ApprovalRequiredError, ApprovalUnavailableError, BearerError, ConfigurationError, PontiveError
 from .http import AuthResponse, HeadersLike
+
+if TYPE_CHECKING:
+    from .authorization import AuthorizationClient, ResourceRef
+
+#: Writes the approver's summary of a tool call from its arguments (pontive-spec 51 §10.2).
+ToolSummary = Callable[[Mapping[str, Any]], str]
 
 PrincipalKind = Literal["user", "service_account", "agent"]
 
@@ -94,6 +106,10 @@ class Principal:
     org_id: str | None = None
     #: The agent instance, when the subject itself is an agent.
     agent_instance: str | None = None
+    #: Permissions held only with a person's approval, left out of :attr:`permissions` (pontive-spec 51 §10.1).
+    approval_permissions: tuple[str, ...] = ()
+    #: The token's scopes whose tools need a person's approval (pontive-spec 51 §10.2).
+    approval_scopes: tuple[str, ...] = ()
 
     def has_scopes(self, *scopes: str) -> bool:
         return all(s in self.scopes for s in scopes)
@@ -101,8 +117,25 @@ class Principal:
     def has_roles(self, *roles: str) -> bool:
         return all(r in self.roles for r in roles)
 
+    def needs_approval(self, *permissions: str) -> list[str]:
+        """The ones of ``permissions`` the caller holds only with a person's approval (``approval_permissions``)."""
+        return [p for p in permissions if p not in self.permissions and p in self.approval_permissions]
+
     def has_permissions(self, *permissions: str) -> bool:
-        return all(p in self.permissions for p in permissions)
+        """
+        Whether the token holds every one of ``permissions``. When the only
+        ones missing are in ``approval_permissions``, raises
+        :class:`~pontive.ApprovalRequiredError` instead of answering: the
+        caller may do it once a person approves, which takes an action check
+        (``require_bearer(rs, permissions=...)`` makes it, or
+        :meth:`AuthorizationClient.check` with ``approval=``).
+        """
+        missing = [p for p in permissions if p not in self.permissions]
+        if not missing:
+            return True
+        if all(p in self.approval_permissions for p in missing):
+            raise ApprovalRequiredError(permission=missing[0])
+        return False
 
 
 class ApiScopeTool(TypedDict, total=False):
@@ -122,6 +155,14 @@ class ApiScope(TypedDict, total=False):
     display_name: str
     origin: str
     tools: list[ApiScopeTool]
+
+
+@dataclass(frozen=True)
+class _ToolIndex:
+    #: Tool name → the scopes that list it.
+    scopes: dict[str, list[str]]
+    #: Tool name → its title, for the approver's default summary.
+    titles: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -228,10 +269,24 @@ class ResourceServer:
         authorization_server_metadata_proxy: bool = False,
         leeway_seconds: float = 60,
         algorithms: Collection[str] = DEFAULT_ALGORITHMS,
+        secret_key: str | None = None,
+        authorization: AuthorizationClient | None = None,
+        api_id: str | None = None,
+        tool_summaries: Mapping[str, ToolSummary] | None = None,
         http_client: httpx.Client | None = None,
         async_http_client: httpx.AsyncClient | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
+        """
+        Approval gates (pontive-spec 51 §10) make one action check per gated
+        call, with ``authorization`` or a client built from ``secret_key``
+        (default ``PONTIVE_SECRET_KEY``; it holds ``sys:authz:check`` and
+        names its region). Without either, a gated call is refused with
+        ``approval_unavailable``. A tool gate names the API by ``api_id``
+        (default ``metadata_fetch.api_id``); ``tool_summaries`` maps a tool
+        name to a function of its arguments that writes what the approver
+        reads (default "Call {tool title}").
+        """
         issuers = [issuer] if isinstance(issuer, str) else list(issuer)
         self.issuers: tuple[str, ...] = tuple(trim_slash(i) for i in issuers if isinstance(i, str))
         if not self.issuers or any(not i for i in self.issuers) or len(self.issuers) != len(issuers):
@@ -253,7 +308,13 @@ class ResourceServer:
         self._as_proxy = authorization_server_metadata_proxy
         self._log = logger or _logger
         self._http = HttpClients(http_client, async_http_client)
+        self._http_clients = (http_client, async_http_client)
         self._oidc = Oidc(check_algorithms(algorithms))
+        self._authorization = authorization
+        self._secret_key = secret_key
+        self._api_id = api_id or (metadata_fetch.api_id if metadata_fetch else None)
+        self._tool_summaries: dict[str, ToolSummary] = dict(tool_summaries or {})
+        self._authz_lock = threading.Lock()
 
         location = _metadata_location(resource)
         #: The metadata's URL, named in every challenge; None for an identifier that is not an http(s) URL.
@@ -275,9 +336,9 @@ class ResourceServer:
             else None
         )
         self._fetched_metadata: _Cached[dict[str, Any]] = _Cached("resource metadata")
-        self._configured_tool_map = self._tool_map_of(self._scope_entries)
-        self._fetches_tools = not self._configured_tool_map and metadata_fetch is not None
-        self._fetched_tools: _Cached[dict[str, list[str]]] = _Cached("api scopes")
+        self._configured_tools = self._tool_index_of(self._scope_entries)
+        self._fetches_tools = not self._configured_tools.scopes and metadata_fetch is not None
+        self._fetched_tools: _Cached[_ToolIndex] = _Cached("api scopes")
         self._as_metadata: _Cached[bytes] = _Cached("authorization server metadata", AS_METADATA_TTL_SECONDS)
         self._warned_scopes: set[str] = set()
         self._warned_tools: set[str] = set()
@@ -324,7 +385,7 @@ class ResourceServer:
         scopes: Sequence[str],
         roles: Sequence[str],
         permissions: Sequence[str],
-    ) -> Flow[Principal]:
+    ) -> Flow[tuple[Principal, list[str]]]:
         try:
             _, unverified = decode_unverified(token)
         except TokenInvalid:
@@ -391,6 +452,8 @@ class ResourceServer:
             actor=actor,
             org_id=org_id,
             agent_instance=agent_instance if kind == "agent" and isinstance(agent_instance, str) else None,
+            approval_permissions=tuple(string_list(payload.get("approval_permissions"))),
+            approval_scopes=tuple(string_list(payload.get("approval_scopes"))),
         )
 
         self._warn_unknown_scopes(principal.scopes)
@@ -401,9 +464,12 @@ class ResourceServer:
         if missing_roles:
             raise self._insufficient_permission(f"the token lacks a role this route needs: {', '.join(missing_roles)}")
         missing = [p for p in permissions if p not in principal.permissions]
-        if missing:
-            raise self._insufficient_permission(f"the token lacks a permission this route needs: {', '.join(missing)}")
-        return principal
+        gated = principal.needs_approval(*missing)
+        refused = [p for p in missing if p not in gated]
+        if refused:
+            raise self._insufficient_permission(f"the token lacks a permission this route needs: {', '.join(refused)}")
+        # A permission held only with approval passes once its action check allows it.
+        return principal, gated
 
     def _warn_unknown_scopes(self, scopes: Iterable[str]) -> None:
         known = set(self._configured_scopes)
@@ -436,8 +502,17 @@ class ResourceServer:
         fails, or lacks one of ``scopes`` (``403 insufficient_scope``), ``roles``
         or ``permissions`` (``403 insufficient_permission``). Every one listed
         must be held.
+
+        A permission in the token's ``approval_permissions`` makes an action
+        check on the token's organization (or the root): allowed, or
+        :class:`~pontive.ApprovalRequiredError` with the approval request.
         """
-        return run(self._verify_flow(token, list(scopes), list(roles), list(permissions)), self._http)
+        principal, gated = run(self._verify_flow(token, list(scopes), list(roles), list(permissions)), self._http)
+        for permission in gated:
+            authz, resource = self._permission_gate(principal, permission)
+            if not authz.check(principal, permission, resource, approval=ApprovalContext()):
+                raise self._insufficient_permission(f"Pontive refused the permission {permission}")
+        return principal
 
     async def averify_token(
         self,
@@ -448,7 +523,84 @@ class ResourceServer:
         permissions: Sequence[str] = (),
     ) -> Principal:
         """:meth:`verify_token`, async."""
-        return await arun(self._verify_flow(token, list(scopes), list(roles), list(permissions)), self._http)
+        flow = self._verify_flow(token, list(scopes), list(roles), list(permissions))
+        principal, gated = await arun(flow, self._http)
+        for permission in gated:
+            authz, resource = self._permission_gate(principal, permission)
+            if not await authz.acheck(principal, permission, resource, approval=ApprovalContext()):
+                raise self._insufficient_permission(f"Pontive refused the permission {permission}")
+        return principal
+
+    # --- approval gates (51 §10) ------------------------------------------------
+
+    def _authz(self) -> AuthorizationClient | None:
+        """The client action checks are made with: the one given, or one built from the secret key."""
+        if self._authorization is not None:
+            return self._authorization
+        key = self._secret_key or env_value("secret_key")
+        if not key:
+            return None
+        with self._authz_lock:
+            if self._authorization is None:
+                from .authorization import AuthorizationClient
+                from .management._client import secret_key_region
+
+                region = secret_key_region(key)
+                if region is None:
+                    raise ConfigurationError(
+                        "resource server: the secret key names no region; pass authorization=AuthorizationClient(...)"
+                    )
+                self._authorization = AuthorizationClient(
+                    management_url=f"https://api.{region}.pontive.com",
+                    credential=key,
+                    http_client=self._http_clients[0],
+                    async_http_client=self._http_clients[1],
+                )
+            return self._authorization
+
+    def _permission_gate(self, principal: Principal, permission: str) -> tuple[AuthorizationClient, ResourceRef]:
+        from .authorization import ResourceRef
+
+        authz = self._authz()
+        if authz is None:
+            raise ApprovalUnavailableError(
+                f"the permission {permission} needs a person's approval, and this server has no secret key "
+                "to ask Pontive with",
+                permission=permission,
+            )
+        # A token's permissions are the organization's it is scoped to, or the root's.
+        resource = ResourceRef("org", principal.org_id) if principal.org_id else ResourceRef("root", "root")
+        return authz, resource
+
+    def _tool_gate(
+        self,
+        principal: Principal,
+        name: str,
+        held: Sequence[str],
+        titles: Mapping[str, str],
+        arguments: Mapping[str, Any] | None,
+        request_id: str | None,
+    ) -> tuple[AuthorizationClient, str, str, ApprovalContext] | None:
+        gated = [s for s in held if s in principal.approval_scopes]
+        if not gated:
+            return None
+        authz = self._authz()
+        if authz is None:
+            raise ApprovalUnavailableError(
+                f"the tool {name!r} needs a person's approval, and this server has no secret key to ask Pontive with",
+                permission=gated[0],
+            )
+        if not self._api_id:
+            raise ApprovalUnavailableError(
+                f"the tool {name!r} needs a person's approval, and this server has no api_id to name its API with",
+                permission=gated[0],
+            )
+        args: Mapping[str, Any] = arguments if arguments is not None else {}
+        summarize = self._tool_summaries.get(name)
+        summary = summarize(args) if summarize else f"Call {titles.get(name) or name}"
+        approval = ApprovalContext(summary=summary, details_digest=details_digest(args), request_id=request_id)
+        # One check, on the first gated scope: reaching the tool through a sibling scope must not skip it.
+        return authz, gated[0], self._api_id, approval
 
     def _token_from(self, headers: HeadersLike | str | None, scopes: Sequence[str]) -> str:
         token = bearer_token(_authorization_of(headers) if headers is not None else None)
@@ -559,8 +711,9 @@ class ResourceServer:
     # --- tool scopes (44 §12) ----------------------------------------------------
 
     @staticmethod
-    def _tool_map_of(scopes: Iterable[Any]) -> dict[str, list[str]]:
+    def _tool_index_of(scopes: Iterable[Any]) -> _ToolIndex:
         out: dict[str, list[str]] = {}
+        titles: dict[str, str] = {}
         for scope in scopes:
             if not isinstance(scope, dict) or not isinstance(scope.get("tools"), list):
                 continue
@@ -574,9 +727,12 @@ class ResourceServer:
                 keys = out.setdefault(name, [])
                 if key not in keys:
                     keys.append(key)
-        return out
+                title = tool.get("title")
+                if isinstance(title, str) and title and name not in titles:
+                    titles[name] = title
+        return _ToolIndex(out, titles)
 
-    def _fetch_tools_flow(self, token: str) -> Flow[dict[str, list[str]]]:
+    def _fetch_tools_flow(self, token: str) -> Flow[_ToolIndex]:
         assert self._metadata_fetch is not None
         api_id = quote(self._metadata_fetch.api_id, safe="")
         api = yield from self._management_get(f"/v1/apis/{api_id}", token)
@@ -586,10 +742,32 @@ class ResourceServer:
                 f"api {self._metadata_fetch.api_id} is {identifier}, but this server accepts tokens for {self.resource}"
             )
         scopes = api.get("scopes")
-        return self._tool_map_of(scopes if isinstance(scopes, list) else [])
+        return self._tool_index_of(scopes if isinstance(scopes, list) else [])
 
-    def _tool_scopes_from(self, tool_map: Mapping[str, list[str]], name: str) -> list[str]:
-        return list(tool_map.get(name, []))
+    def _tool_index(self) -> _ToolIndex:
+        if not self._fetches_tools:
+            return self._configured_tools
+        index = self._fetched_tools.fresh()
+        if index is None:
+            assert self._credential is not None
+            try:
+                index = self._fetched_tools.store(run(self._fetch_tools_flow(self._credential.get()), self._http))
+            except Exception as err:
+                index = self._fetched_tools.fallback(err)
+        return index
+
+    async def _atool_index(self) -> _ToolIndex:
+        if not self._fetches_tools:
+            return self._configured_tools
+        index = self._fetched_tools.fresh()
+        if index is None:
+            assert self._credential is not None
+            try:
+                flow = self._fetch_tools_flow(await self._credential.aget())
+                index = self._fetched_tools.store(await arun(flow, self._http))
+            except Exception as err:
+                index = self._fetched_tools.fallback(err)
+        return index
 
     def scopes_for_tool(self, name: str) -> list[str]:
         """
@@ -597,32 +775,14 @@ class ResourceServer:
         configured scopes, else from the API in Pontive when ``metadata_fetch``
         is set. Empty for a tool no scope lists.
         """
-        if not self._fetches_tools:
-            return self._tool_scopes_from(self._configured_tool_map, name)
-        tool_map = self._fetched_tools.fresh()
-        if tool_map is None:
-            assert self._credential is not None
-            try:
-                tool_map = self._fetched_tools.store(run(self._fetch_tools_flow(self._credential.get()), self._http))
-            except Exception as err:
-                tool_map = self._fetched_tools.fallback(err)
-        return self._tool_scopes_from(tool_map, name)
+        return list(self._tool_index().scopes.get(name, []))
 
     async def ascopes_for_tool(self, name: str) -> list[str]:
         """:meth:`scopes_for_tool`, async."""
-        if not self._fetches_tools:
-            return self._tool_scopes_from(self._configured_tool_map, name)
-        tool_map = self._fetched_tools.fresh()
-        if tool_map is None:
-            assert self._credential is not None
-            try:
-                flow = self._fetch_tools_flow(await self._credential.aget())
-                tool_map = self._fetched_tools.store(await arun(flow, self._http))
-            except Exception as err:
-                tool_map = self._fetched_tools.fallback(err)
-        return self._tool_scopes_from(tool_map, name)
+        return list((await self._atool_index()).scopes.get(name, []))
 
-    def _judge_tool(self, principal: Principal, name: str, scopes: list[str]) -> None:
+    def _judge_tool(self, principal: Principal, name: str, scopes: list[str]) -> list[str]:
+        """The token's scopes that list the tool; refuses a token holding none."""
         if not scopes:
             if name not in self._warned_tools:
                 self._warned_tools.add(name)
@@ -633,56 +793,98 @@ class ResourceServer:
                     "; calls to it are refused until a tool import lists it" if self._unlisted_tools == "deny" else "",
                 )
             if self._unlisted_tools == "allow":
-                return
+                return []
             # No scope could allow it, so the challenge names none and asks for no step-up.
             params = f" resource_metadata={_quote(self.metadata_url)}" if self.metadata_url else ""
             raise BearerError(
                 403, "insufficient_scope", f"Bearer{params}", f'no scope of this API lists the tool "{name}"'
             )
-        if any(s in principal.scopes for s in scopes):
-            return
+        held = [s for s in scopes if s in principal.scopes]
+        if held:
+            return held
         raise self._insufficient_scope(
             scopes, f'the token holds none of the scopes that list the tool "{name}": {", ".join(scopes)}'
         )
 
-    def authorize_tool(self, principal: Principal, name: str) -> None:
+    def _tool_refused(self, name: str) -> BearerError:
+        return self._insufficient_permission(f'Pontive refused the tool "{name}"')
+
+    def authorize_tool(
+        self,
+        principal: Principal,
+        name: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        approval_request_id: str | None = None,
+    ) -> None:
         """
         Refuses a principal that holds none of the scopes listing the tool: a
         ``BearerError`` ``403`` with ``error="insufficient_scope"`` and every
         scope that lists the tool. A tool no scope lists follows ``unlisted_tools``.
-        """
-        self._judge_tool(principal, name, self.scopes_for_tool(name))
 
-    async def aauthorize_tool(self, principal: Principal, name: str) -> None:
+        A tool reached through a scope in the token's ``approval_scopes`` is
+        gated (pontive-spec 51 §10.2): one action check by token, with the
+        digest of ``arguments`` and the tool's summary. It raises
+        :class:`~pontive.ApprovalRequiredError` until a person approves, and
+        :class:`~pontive.ApprovalUnavailableError` without a secret key. Retry
+        with ``approval_request_id`` to pin the request. In an MCP server,
+        :func:`pontive.mcp.require_tool` does this and asks the client to open
+        the approval page.
+        """
+        index = self._tool_index()
+        held = self._judge_tool(principal, name, list(index.scopes.get(name, [])))
+        gate = self._tool_gate(principal, name, held, index.titles, arguments, approval_request_id)
+        if gate is not None:
+            authz, scope, api_id, approval = gate
+            if not authz.check_api_scope(principal, scope, api_id=api_id, tool=name, approval=approval):
+                raise self._tool_refused(name)
+
+    async def aauthorize_tool(
+        self,
+        principal: Principal,
+        name: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        approval_request_id: str | None = None,
+    ) -> None:
         """:meth:`authorize_tool`, async."""
-        self._judge_tool(principal, name, await self.ascopes_for_tool(name))
+        index = await self._atool_index()
+        held = self._judge_tool(principal, name, list(index.scopes.get(name, [])))
+        gate = self._tool_gate(principal, name, held, index.titles, arguments, approval_request_id)
+        if gate is not None:
+            authz, scope, api_id, approval = gate
+            if not await authz.acheck_api_scope(principal, scope, api_id=api_id, tool=name, approval=approval):
+                raise self._tool_refused(name)
 
     @staticmethod
-    def _tool_calls(message: Any) -> list[str]:
-        names: list[str] = []
+    def _tool_calls(message: Any) -> list[tuple[str, Mapping[str, Any] | None]]:
+        calls: list[tuple[str, Mapping[str, Any] | None]] = []
         for m in message if isinstance(message, list) else [message]:
             if not isinstance(m, dict) or m.get("method") != "tools/call":
                 continue
             params = m.get("params")
             # A call without a name is the MCP SDK's to refuse, as invalid params.
             if isinstance(params, dict) and isinstance(params.get("name"), str):
-                names.append(params["name"])
-        return names
+                arguments = params.get("arguments")
+                calls.append((params["name"], arguments if isinstance(arguments, dict) else None))
+        return calls
 
     def authorize_tool_calls(self, principal: Principal, message: Any) -> None:
         """
         :meth:`authorize_tool` for every ``tools/call`` in a parsed JSON-RPC
-        message or batch; any other message passes. Run it before the MCP
-        transport sees the body, so a refusal is an HTTP ``403`` the client can
-        step up from.
+        message or batch, with its arguments; any other message passes. Run it
+        before the MCP transport sees the body, so a refusal is an HTTP ``403``
+        the client can step up from. A gated tool raises
+        :class:`~pontive.ApprovalRequiredError` here too; gate a tool in one
+        place only, since an action check spends a one-call approval.
         """
-        for name in self._tool_calls(message):
-            self.authorize_tool(principal, name)
+        for name, arguments in self._tool_calls(message):
+            self.authorize_tool(principal, name, arguments)
 
     async def aauthorize_tool_calls(self, principal: Principal, message: Any) -> None:
         """:meth:`authorize_tool_calls`, async."""
-        for name in self._tool_calls(message):
-            await self.aauthorize_tool(principal, name)
+        for name, arguments in self._tool_calls(message):
+            await self.aauthorize_tool(principal, name, arguments)
 
     # --- well-known routes -------------------------------------------------------
 

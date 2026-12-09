@@ -4,6 +4,8 @@ Pontive SDK for Python.
 - :class:`ResourceServer`: protect an API or an MCP server with Pontive access tokens.
 - :class:`ServerAuth`: server-side sessions for web apps (sign-in, a sealed session cookie, safe refresh).
 - :class:`AuthorizationClient`: permission checks and listings for a verified principal.
+- Agent approvals (pontive-spec 51): :class:`ApprovalRequiredError`, :class:`ApprovalContext`,
+  :func:`details_digest`, and :class:`CibaClient` for an agent asking a person first.
 - :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``).
 - :class:`Platform` and :class:`AsyncPlatform`: the platform API client (``pontive.platform``).
 
@@ -13,8 +15,13 @@ Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, 
 from ._env import PONTIVE_ENV
 from ._management import ClientCredentials, ManagementCredential, management_audience
 from ._version import __version__
-from .authorization import AccessibleResourcePage, AuthorizationClient, CheckItem, ResourceRef
+from .approval import ApprovalContext, canonical_json, details_digest
+from .authorization import AccessibleResourcePage, AuthorizationClient, CheckDecision, CheckItem, ResourceRef
+from .ciba import ApprovalToken, BackchannelAuthorization, CibaClient
 from .errors import (
+    ApprovalRequest,
+    ApprovalRequiredError,
+    ApprovalUnavailableError,
     AuthorizationError,
     BearerError,
     ConfigurationError,
@@ -61,14 +68,22 @@ __all__ = [
     "AccessibleResourcePage",
     "ApiScope",
     "ApiScopeTool",
+    "ApprovalContext",
+    "ApprovalRequest",
+    "ApprovalRequiredError",
+    "ApprovalToken",
+    "ApprovalUnavailableError",
     "AsyncPlatform",
     "AsyncPontive",
     "AuthRequest",
     "AuthResponse",
     "AuthorizationClient",
     "AuthorizationError",
+    "BackchannelAuthorization",
     "BearerError",
+    "CheckDecision",
     "CheckItem",
+    "CibaClient",
     "ClientCredentials",
     "ConfigurationError",
     "ListingTooLargeError",
@@ -91,6 +106,8 @@ __all__ = [
     "TokenEndpointError",
     "__version__",
     "bearer_token",
+    "canonical_json",
+    "details_digest",
     "is_page_navigation",
     "management_audience",
     "switch_organization_path",

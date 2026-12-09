@@ -33,6 +33,7 @@ class MockIssuer:
         self.userinfo: dict[str, Any] | None = {"email": "ada@example.com", "name": "Ada Lovelace"}
         self.extra: dict[str, Callable[[httpx.Request], httpx.Response]] = {}
         self.end_session = True
+        self.backchannel = True
         self.fail_jwks = False
 
     # --- tokens -----------------------------------------------------------------
@@ -122,6 +123,8 @@ class MockIssuer:
             }
             if self.end_session:
                 doc["end_session_endpoint"] = f"{base}/oauth2/logout"
+            if self.backchannel:
+                doc["backchannel_authentication_endpoint"] = f"{base}/oauth2/bc-authorize"
             return httpx.Response(200, json=doc)
         if url.startswith(base) and path == "/oauth2/jwks.json":
             if self.fail_jwks:

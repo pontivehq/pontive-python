@@ -9,6 +9,8 @@ import httpx
 import pytest
 
 from pontive import (
+    ApprovalContext,
+    ApprovalRequiredError,
     AuthorizationClient,
     AuthorizationError,
     CheckItem,
@@ -174,7 +176,7 @@ class TestBatch:
         assert len(authz.calls) == 2
         assert len(authz.calls[0][1]["evaluations"]) == 100
         assert authz.calls[0][1]["options"] == {"evaluations_semantic": "execute_all"}
-        assert answers == [i % 10 == 0 for i in range(150)]
+        assert [bool(a) for a in answers] == [i % 10 == 0 for i in range(150)]
         assert client(authz).check_batch(DELEGATED, []) == []
         assert len(authz.calls) == 2
 
@@ -282,3 +284,148 @@ class TestFilter:
     def test_needs_type_and_permission(self) -> None:
         with pytest.raises(ValueError, match="permission"):
             client(Authz(allow)).filter_accessible(principal(), ["a"], lambda i: i, resource_type="doc", permission="")
+
+
+APPROVAL_CONTEXT: dict[str, Any] = {
+    "reason": "approval_required",
+    "approval_request": {
+        "id": "apr_1",
+        "status": "pending",
+        "url": "https://auth.acme.test/approve?approval_request=apr_1",
+        "expires_at": "2026-12-09T05:10:00Z",
+        "retry_after": 5,
+    },
+}
+
+
+def needs_approval(path: str, body: Any) -> httpx.Response:
+    return httpx.Response(200, json={"decision": False, "context": APPROVAL_CONTEXT})
+
+
+class TestApprovals:
+    def test_check_raises_with_the_request(self) -> None:
+        authz = Authz(needs_approval)
+        with pytest.raises(ApprovalRequiredError) as err:
+            client(authz).check(principal(), "invoice_pay", ResourceRef("invoice", "res_1"))
+        assert err.value.request_id == "apr_1" and err.value.retry_after == 5
+        assert err.value.approval_url == "https://auth.acme.test/approve?approval_request=apr_1"
+        assert err.value.resource == ResourceRef("invoice", "res_1")
+        # A plain check carries no approval context: it never creates a request.
+        assert "context" not in authz.calls[0][1]
+
+    async def test_action_check_goes_by_token_with_the_context(self) -> None:
+        authz = Authz(allow)
+        approval = ApprovalContext(summary="Pay INV-0042", details_digest="sha256:ab", request_id="apr_1")
+        assert await client(authz).acheck(
+            principal(), "invoice_pay", ResourceRef("invoice", "res_1"), approval=approval
+        )
+        assert authz.calls[0][1] == {
+            "subject": {"type": "token", "id": "the.access.token"},
+            "action": {"name": "invoice_pay"},
+            "resource": {"type": "invoice", "id": "res_1"},
+            "context": {
+                "approval": {"summary": "Pay INV-0042", "details_digest": "sha256:ab"},
+                "approval_request_id": "apr_1",
+            },
+        }
+        client(authz).check(principal(), "p", ResourceRef("doc", "d"), approval=ApprovalContext())
+        assert authz.calls[1][1]["context"] == {"approval": {}}
+
+    def test_denied_and_limits_raise_with_their_reason(self) -> None:
+        denied = Authz(
+            lambda p, b: httpx.Response(
+                200,
+                json={"decision": False, "context": {"reason": "approval_denied", "approval_request": {"id": "apr_9"}}},
+            )
+        )
+        with pytest.raises(ApprovalRequiredError) as err:
+            client(denied).check(principal(), "p", ResourceRef("doc", "d"), approval=ApprovalContext())
+        assert (err.value.reason, err.value.request_id) == ("approval_denied", "apr_9")
+        # Another reason for a denial stays a denial.
+        other = Authz(lambda p, b: httpx.Response(200, json={"decision": False, "context": {"reason": "no_grant"}}))
+        assert not client(other).check(principal(), "p", ResourceRef("doc", "d"))
+
+    def test_without_the_scopes_there_is_nothing_to_approve(self) -> None:
+        assert not client(Authz(needs_approval)).check(principal(), "p", ResourceRef("doc", "d"), scopes=["docs:write"])
+
+    def test_api_scope_check(self) -> None:
+        authz = Authz(allow)
+        assert client(authz).check_api_scope(
+            DELEGATED, "files:write", api_id="api_1", tool="write_file", approval=ApprovalContext(summary="Call Write")
+        )
+        assert authz.calls[0][1] == {
+            "subject": {"type": "token", "id": "the.access.token"},
+            "action": {"name": "files:write"},
+            "resource": {"type": "sys_api", "id": "api_1"},
+            "context": {"tool": "write_file", "approval": {"summary": "Call Write"}},
+        }
+        with pytest.raises(ApprovalRequiredError) as err:
+            client(Authz(needs_approval)).check_api_scope(DELEGATED, "files:write", api_id="api_1")
+        assert err.value.permission == "files:write" and err.value.resource is None
+
+    def test_batch_answers_per_item(self) -> None:
+        authz = Authz(
+            lambda p, b: httpx.Response(
+                200,
+                json={
+                    "evaluations": [
+                        {"decision": True},
+                        {"decision": False, "context": APPROVAL_CONTEXT},
+                        {"decision": False},
+                    ]
+                },
+            )
+        )
+        items = [CheckItem("p", ResourceRef("doc", d)) for d in ("a", "b", "c")]
+        answers = client(authz).check_batch(principal(), items)
+        assert [bool(a) for a in answers] == [True, False, False]
+        assert answers[0].approval is None and answers[2].approval is None
+        gated = answers[1].approval
+        assert gated is not None and gated.request_id == "apr_1" and gated.resource == ResourceRef("doc", "b")
+
+    @pytest.mark.parametrize(("on_approval", "kept"), [("exclude", ["a"]), ("include", ["a", "b"])])
+    def test_filter_by_batch(self, on_approval: Any, kept: list[str]) -> None:
+        authz = Authz(
+            lambda p, b: httpx.Response(
+                200, json={"evaluations": [{"decision": True}, {"decision": False, "context": APPROVAL_CONTEXT}]}
+            )
+        )
+        got = client(authz).filter_accessible(
+            principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p", on_approval=on_approval
+        )
+        assert got == kept
+        with pytest.raises(ApprovalRequiredError) as err:
+            client(authz).filter_accessible(principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p")
+        assert err.value.resource == ResourceRef("doc", "b")
+
+    async def test_listing_rows_and_filter_by_listing(self) -> None:
+        def answer(path: str, body: Any) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"type": "doc", "id": "a", "properties": {"name": "A"}},
+                        {"type": "doc", "id": "b", "properties": {"name": "B", "approval_required": True}},
+                    ],
+                    "page": {},
+                },
+            )
+
+        authz = Authz(answer)
+        page = client(authz).list_accessible(principal(), resource_type="doc", permission="p")
+        assert [r["approval_required"] for r in page.data] == [False, True]
+        kept = await client(authz).afilter_accessible(
+            principal(),
+            ["a", "b"],
+            lambda i: i,
+            resource_type="doc",
+            permission="p",
+            threshold=0,
+            on_approval="exclude",
+        )
+        assert kept == ["a"]
+        with pytest.raises(ApprovalRequiredError) as err:
+            await client(authz).afilter_accessible(
+                principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p", threshold=0
+            )
+        assert err.value.request is None and err.value.resource == ResourceRef("doc", "b")

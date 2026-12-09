@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -18,7 +19,9 @@ APP = "https://app.acme.test"
 
 
 def rs_app(issuer: MockIssuer) -> TestClient:
-    rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, scopes=["files:read"], **issuer.clients())
+    rs = ResourceServer(
+        issuer=ISSUER, resource=RESOURCE, scopes=["files:read"], secret_key="pontive_sk_us_test", **issuer.clients()
+    )
     app = FastAPI()
     add_resource_server(app, rs)
 
@@ -28,6 +31,10 @@ def rs_app(issuer: MockIssuer) -> TestClient:
 
     @app.get("/admin")
     async def admin(principal: Principal = Depends(require_bearer(rs, roles=["admin"]))) -> dict[str, Any]:
+        return {"sub": principal.sub}
+
+    @app.post("/invoices/pay")
+    async def pay(principal: Principal = Depends(require_bearer(rs, permissions=["invoice:pay"]))) -> dict[str, Any]:
         return {"sub": principal.sub}
 
     return TestClient(app, base_url=RESOURCE)
@@ -49,6 +56,38 @@ class TestResourceServer:
         assert res.status_code == 403 and res.json()["error"] == "insufficient_scope"
         res = client.get("/admin", headers={"authorization": f"Bearer {issuer.access_token()}"})
         assert res.status_code == 403 and res.json()["error"] == "insufficient_permission"
+
+    def test_approval_required(self, issuer: MockIssuer) -> None:
+        answers = [
+            {
+                "decision": False,
+                "context": {
+                    "reason": "approval_required",
+                    "approval_request": {
+                        "id": "apr_1",
+                        "status": "pending",
+                        "url": "https://a.test/approve",
+                        "retry_after": 5,
+                    },
+                },
+            },
+            {"decision": True},
+        ]
+        issuer.extra["https://authz.us.pontive.com"] = lambda r: httpx.Response(200, json=answers.pop(0))
+        client = rs_app(issuer)
+        token = issuer.access_token(approval_permissions=["invoice:pay"])
+        res = client.post("/invoices/pay", headers={"authorization": f"Bearer {token}"})
+        assert res.status_code == 403 and res.headers["retry-after"] == "5"
+        assert res.json() == {
+            "error": {
+                "code": "approval_required",
+                "approval_request_id": "apr_1",
+                "approval_url": "https://a.test/approve",
+                "retry_after": 5,
+            }
+        }
+        res = client.post("/invoices/pay", headers={"authorization": f"Bearer {token}"})
+        assert res.status_code == 200
 
     def test_metadata_routes(self, issuer: MockIssuer) -> None:
         client = rs_app(issuer)

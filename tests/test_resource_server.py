@@ -9,7 +9,15 @@ import httpx
 import pytest
 from joserfc.jwk import RSAKey
 
-from pontive import BearerError, ClientCredentials, MetadataFetch, ResourceServer
+from pontive import (
+    ApprovalRequiredError,
+    ApprovalUnavailableError,
+    BearerError,
+    ClientCredentials,
+    ConfigurationError,
+    MetadataFetch,
+    ResourceServer,
+)
 from pontive._jwt import KeySetCache
 from tests.conftest import Clock
 from tests.issuer import CLIENT_ID, ISSUER, RESOURCE, MockIssuer
@@ -457,3 +465,210 @@ class TestToolScopes:
         clock.advance(301)
         state["fail"] = True
         assert rs.scopes_for_tool("read_file") == ["files:read"]
+
+
+SECRET_KEY = "pontive_sk_us_test"
+AUTHZ_HOST = "https://authz.us.pontive.com"
+
+
+class Pdp:
+    """The authz host: answers each evaluation with ``answer`` and records the bodies."""
+
+    def __init__(self, issuer: MockIssuer, answer: dict[str, Any] | None = None) -> None:
+        self.answers: list[dict[str, Any]] = [answer or {"decision": True}]
+        self.bodies: list[Any] = []
+        self.auth: list[str] = []
+        issuer.extra[AUTHZ_HOST] = self.handle
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/access/v1/evaluation"
+        self.bodies.append(json.loads(request.content))
+        self.auth.append(request.headers["authorization"])
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return httpx.Response(200, json=answer)
+
+
+REQUIRED = {
+    "decision": False,
+    "context": {
+        "reason": "approval_required",
+        "approval_request": {
+            "id": "apr_1",
+            "status": "pending",
+            "url": "https://a.test/approve?approval_request=apr_1",
+        },
+    },
+}
+
+
+class TestApprovalPermissions:
+    def test_claims_and_has_permissions(self, issuer: MockIssuer) -> None:
+        rs = make_rs(issuer)
+        p = rs.verify_token(
+            issuer.access_token(
+                permissions=["doc:read"], approval_permissions=["invoice:pay", 3], approval_scopes=["files:write"]
+            )
+        )
+        assert p.approval_permissions == ("invoice:pay",) and p.approval_scopes == ("files:write",)
+        assert p.has_permissions("doc:read")
+        assert not p.has_permissions("doc:read", "nope")
+        assert not p.has_permissions("invoice:pay", "nope")  # refused anyway: nothing to approve
+        assert p.needs_approval("doc:read", "invoice:pay") == ["invoice:pay"]
+        with pytest.raises(ApprovalRequiredError) as err:
+            p.has_permissions("doc:read", "invoice:pay")
+        assert err.value.permission == "invoice:pay" and err.value.request is None
+
+    def test_route_makes_the_action_check_on_the_organization(self, issuer: MockIssuer) -> None:
+        pdp = Pdp(issuer)
+        rs = make_rs(issuer, secret_key=SECRET_KEY)
+        token = issuer.access_token(org_id="org_1", approval_permissions=["invoice:pay"])
+        assert rs.verify_token(token, permissions=["invoice:pay"]).org_id == "org_1"
+        assert pdp.auth == [f"Bearer {SECRET_KEY}"]
+        assert pdp.bodies[0] == {
+            "subject": {"type": "token", "id": token},
+            "action": {"name": "invoice:pay"},
+            "resource": {"type": "org", "id": "org_1"},
+            "context": {"approval": {}},
+        }
+        # A root token's permissions are the root's.
+        rs.verify_token(issuer.access_token(approval_permissions=["invoice:pay"]), permissions=["invoice:pay"])
+        assert pdp.bodies[1]["resource"] == {"type": "root", "id": "root"}
+        # Nothing gated, nothing asked.
+        rs.verify_token(issuer.access_token(permissions=["invoice:pay"]), permissions=["invoice:pay"])
+        assert len(pdp.bodies) == 2
+
+    async def test_route_answers_approval_required(self, issuer: MockIssuer) -> None:
+        Pdp(issuer, REQUIRED)
+        rs = make_rs(issuer, secret_key=SECRET_KEY)
+        token = issuer.access_token(approval_permissions=["invoice:pay"])
+        with pytest.raises(ApprovalRequiredError) as err:
+            await rs.averify_token(token, permissions=["invoice:pay"])
+        assert err.value.request_id == "apr_1"
+        # A permission neither held nor gated is refused before any check.
+        with pytest.raises(BearerError) as refused:
+            await rs.averify_token(token, permissions=["invoice:pay", "other"])
+        assert refused.value.code == "insufficient_permission" and "other" in refused.value.description
+
+    def test_route_denied(self, issuer: MockIssuer) -> None:
+        Pdp(issuer, {"decision": False})
+        rs = make_rs(issuer, secret_key=SECRET_KEY)
+        with pytest.raises(BearerError) as err:
+            rs.verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+        assert err.value.code == "insufficient_permission"
+
+    def test_without_a_key_fails_closed(self, issuer: MockIssuer, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("PONTIVE_SECRET_KEY", raising=False)
+        rs = make_rs(issuer)
+        with pytest.raises(ApprovalUnavailableError) as err:
+            rs.verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+        assert err.value.reason == "approval_unavailable"
+
+    def test_key_from_the_environment(self, issuer: MockIssuer, monkeypatch: pytest.MonkeyPatch) -> None:
+        pdp = Pdp(issuer)
+        monkeypatch.setenv("PONTIVE_SECRET_KEY", SECRET_KEY)
+        make_rs(issuer).verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+        assert pdp.auth == [f"Bearer {SECRET_KEY}"]
+        monkeypatch.setenv("PONTIVE_SECRET_KEY", "no-region")
+        with pytest.raises(ConfigurationError):
+            make_rs(issuer).verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+
+
+class TestToolGates:
+    SCOPES = [
+        {"key": "files:read", "tools": [{"name": "read_file"}]},
+        {"key": "files:write", "tools": [{"name": "write_file", "title": "Write a file"}, {"name": "rm"}]},
+        {"key": "files:admin", "tools": [{"name": "rm"}]},
+    ]
+
+    def make(self, issuer: MockIssuer, **kwargs: Any) -> ResourceServer:
+        kwargs.setdefault("secret_key", SECRET_KEY)
+        kwargs.setdefault("api_id", "api_1")
+        return make_rs(issuer, scopes=self.SCOPES, **kwargs)
+
+    def test_ungated_tools_make_no_call(self, issuer: MockIssuer) -> None:
+        pdp = Pdp(issuer)
+        rs = self.make(issuer)
+        p = rs.verify_token(issuer.access_token(scope="files:read files:write"))
+        rs.authorize_tool(p, "write_file", {"path": "a"})
+        assert pdp.bodies == []
+
+    def test_gated_tool_checks_with_digest_and_default_summary(self, issuer: MockIssuer) -> None:
+        pdp = Pdp(issuer)
+        rs = self.make(issuer)
+        token = issuer.access_token(scope="files:write", approval_scopes=["files:write"])
+        p = rs.verify_token(token)
+        rs.authorize_tool(p, "write_file", {"path": "src/app.ts", "content": "hi"})
+        assert pdp.bodies[0] == {
+            "subject": {"type": "token", "id": token},
+            "action": {"name": "files:write"},
+            "resource": {"type": "sys_api", "id": "api_1"},
+            "context": {
+                "tool": "write_file",
+                "approval": {
+                    "summary": "Call Write a file",
+                    "details_digest": "sha256:9ce8541564051a5ff6ff293af87d70b179ba97462110a2d338ebf08aa6610ef1",
+                },
+            },
+        }
+
+    async def test_summary_option_retry_pin_and_sibling_scopes(self, issuer: MockIssuer) -> None:
+        pdp = Pdp(issuer, REQUIRED)
+        rs = self.make(issuer, tool_summaries={"rm": lambda args: f"Delete {args.get('path', 'a file')}"})
+        # rm is listed by files:write and files:admin; only the gated one is named.
+        p = rs.verify_token(issuer.access_token(scope="files:write files:admin", approval_scopes=["files:admin"]))
+        with pytest.raises(ApprovalRequiredError) as err:
+            await rs.aauthorize_tool(p, "rm", {"path": "x"})
+        assert err.value.request_id == "apr_1" and err.value.permission == "files:admin"
+        assert pdp.bodies[0]["action"] == {"name": "files:admin"}
+        assert pdp.bodies[0]["context"]["approval"]["summary"] == "Delete x"
+        pdp.answers = [{"decision": True}]
+        await rs.aauthorize_tool(p, "rm", {"path": "x"}, approval_request_id="apr_1")
+        assert pdp.bodies[1]["context"]["approval_request_id"] == "apr_1"
+        # No arguments digest as {}.
+        rs.authorize_tool(p, "rm")
+        assert pdp.bodies[2]["context"]["approval"] == {
+            "summary": "Delete a file",
+            "details_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        }
+        # Without a title, the summary names the tool.
+        plain = self.make(issuer)
+        plain.authorize_tool(plain.verify_token(p.token), "rm")
+        assert pdp.bodies[3]["context"]["approval"]["summary"] == "Call rm"
+
+    def test_fails_closed_without_a_key_or_an_api(self, issuer: MockIssuer, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("PONTIVE_SECRET_KEY", raising=False)
+        token = issuer.access_token(scope="files:write", approval_scopes=["files:write"])
+        for rs in (self.make(issuer, secret_key=None), self.make(issuer, api_id=None)):
+            with pytest.raises(ApprovalUnavailableError):
+                rs.authorize_tool(rs.verify_token(token), "write_file")
+
+    def test_pontive_refusal_is_a_403(self, issuer: MockIssuer) -> None:
+        Pdp(issuer, {"decision": False})
+        rs = self.make(issuer)
+        p = rs.verify_token(issuer.access_token(scope="files:write", approval_scopes=["files:write"]))
+        with pytest.raises(BearerError) as err:
+            rs.authorize_tool(p, "write_file")
+        assert err.value.status == 403
+
+    async def test_tool_calls_carry_their_arguments(self, issuer: MockIssuer) -> None:
+        pdp = Pdp(issuer)
+        rs = self.make(issuer)
+        p = rs.verify_token(issuer.access_token(scope="files:write", approval_scopes=["files:write"]))
+        message = {
+            "method": "tools/call",
+            "params": {"name": "write_file", "arguments": {"path": "src/app.ts", "content": "hi"}},
+        }
+        await rs.aauthorize_tool_calls(p, [message])
+        assert pdp.bodies[0]["context"]["approval"]["details_digest"].startswith("sha256:9ce85415")
+
+    def test_fetched_api_id_and_titles(self, issuer: MockIssuer) -> None:
+        def api(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"identifier": RESOURCE, "scopes": self.SCOPES})
+
+        issuer.extra["https://api.test"] = api
+        pdp = Pdp(issuer)
+        rs = make_rs(issuer, metadata_fetch=MetadataFetch("api_9", "tok", "https://api.test/v1"), secret_key=SECRET_KEY)
+        p = rs.verify_token(issuer.access_token(scope="files:write", approval_scopes=["files:write"]))
+        rs.authorize_tool(p, "write_file", {})
+        assert pdp.bodies[0]["resource"] == {"type": "sys_api", "id": "api_9"}
+        assert pdp.bodies[0]["context"]["approval"]["summary"] == "Call Write a file"

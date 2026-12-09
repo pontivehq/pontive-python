@@ -39,7 +39,7 @@ from typing import Any, TypeVar, cast
 from flask import Flask, Response, abort, current_app, g, request
 from flask import redirect as flask_redirect
 
-from .errors import BearerError
+from .errors import ApprovalRequiredError, BearerError
 from .http import AuthRequest, AuthResponse
 from .resource_server import Principal, ResourceServer
 from .server_auth import ServerAuth, Session, is_page_navigation
@@ -192,7 +192,7 @@ def require_bearer(
                     g.principal = await rs.averify(
                         request.headers.get("Authorization"), scopes=scopes, roles=roles, permissions=permissions
                     )
-                except BearerError as err:
+                except (BearerError, ApprovalRequiredError) as err:
                     return to_response(err.to_response())
                 return await view(*args, **kwargs)
 
@@ -204,7 +204,7 @@ def require_bearer(
                 g.principal = rs.verify(
                     request.headers.get("Authorization"), scopes=scopes, roles=roles, permissions=permissions
                 )
-            except BearerError as err:
+            except (BearerError, ApprovalRequiredError) as err:
                 return to_response(err.to_response())
             return view(*args, **kwargs)
 

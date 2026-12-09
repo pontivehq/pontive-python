@@ -12,13 +12,20 @@ alone, wider than the agent may act; this client never does that.
 
 **Scopes.** Pontive does not interpret scopes in a check. Pass ``scopes`` and
 the answer is allowed only when the token was granted every one of them.
+
+**Approvals** (pontive-spec 51). An allowed action an approval rule gates for
+the caller answers "approval required": :meth:`AuthorizationClient.check`
+raises :class:`~pontive.ApprovalRequiredError`, a batch answers it per item,
+and a listing's rows carry ``approval_required``. Pass ``approval=`` when the
+server is about to act (an action check): only then is a request created, or
+an approval spent.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -33,15 +40,18 @@ from ._management import (
 )
 from ._oidc import Oidc
 from ._util import trim_slash
-from .errors import AuthorizationError, ConfigurationError, ListingTooLargeError
+from .approval import ApprovalContext, approval_error_of
+from .errors import ApprovalRequiredError, AuthorizationError, ConfigurationError, ListingTooLargeError
 from .resource_server import Principal
 
 __all__ = [
     "DEFAULT_FILTER_THRESHOLD",
     "DEFAULT_MAX_LISTED",
     "MAX_BATCH_ITEMS",
+    "SYS_API",
     "AccessibleResourcePage",
     "AuthorizationClient",
+    "CheckDecision",
     "CheckItem",
     "ResourceRef",
     "authz_url_for",
@@ -55,6 +65,11 @@ DEFAULT_FILTER_THRESHOLD: float = MAX_BATCH_ITEMS
 #: ``filter_accessible``'s default cap on a listing: 100 pages of 100.
 DEFAULT_MAX_LISTED = 10_000
 _LIST_PAGE_SIZE = 100
+#: The resource type a tool gate's check names, with the API's id (pontive-spec 51 §10.2).
+SYS_API = "sys_api"
+
+#: What ``filter_accessible`` does with an item whose access needs a person's approval.
+OnApproval = Literal["raise", "exclude", "include"]
 
 T = TypeVar("T")
 
@@ -74,8 +89,25 @@ class CheckItem:
 
 
 @dataclass(frozen=True)
+class CheckDecision:
+    """
+    One batch answer. Truthy only when allowed: an item that needs approval
+    is falsy, with :attr:`approval` saying so (call its ``raise`` yourself, or
+    send its URL on).
+    """
+
+    allowed: bool
+    #: Set when the check would allow the item once a person approves (pontive-spec 51 §7.1).
+    approval: ApprovalRequiredError | None = None
+
+    def __bool__(self) -> bool:
+        return self.allowed
+
+
+@dataclass(frozen=True)
 class AccessibleResourcePage:
     #: One dict per resource: ``id``, ``resource_type``, ``name``, ``roles`` and the rest the search returned.
+    #: ``approval_required`` is True on a row a rule gates for this caller (pontive-spec 51 §7.1).
     data: list[dict[str, Any]]
     #: The token of the next page; None on the last page.
     next_page_token: str | None = None
@@ -123,12 +155,26 @@ def _evaluation(item: CheckItem) -> dict[str, Any]:
     return {"action": {"name": item.permission}, "resource": {"type": item.resource.type, "id": item.resource.id}}
 
 
-def _subject(principal: Principal) -> dict[str, str]:
+def _subject(principal: Principal, by_token: bool = False) -> dict[str, str]:
     # The token for a delegated principal, which Pontive evaluates as the
-    # (user, agent) pair; the principal by its kind and id otherwise.
-    if principal.is_delegated:
+    # (user, agent) pair; the principal by its kind and id otherwise. An
+    # action check always goes by token: a third-party client's call is gated
+    # only when Pontive sees its token (pontive-spec 51 §5.1).
+    if by_token or principal.is_delegated:
         return {"type": "token", "id": principal.token}
     return {"type": principal.kind, "id": principal.sub}
+
+
+def _decision(
+    answer: Any, principal: Principal, scopes: Sequence[str] | None, permission: str, resource: ResourceRef | None
+) -> CheckDecision:
+    answer = answer if isinstance(answer, dict) else {}
+    if not _has_scopes(_granted_scopes(principal, _echoed(answer.get("context"))), scopes):
+        # Without the scopes the caller could not do it anyway: nothing to approve.
+        return CheckDecision(False)
+    if answer.get("decision") is True:
+        return CheckDecision(True)
+    return CheckDecision(False, approval_error_of(answer, permission, resource))
 
 
 def _str(value: Any) -> str | None:
@@ -195,21 +241,32 @@ class AuthorizationClient:
     # --- flows --------------------------------------------------------------------
 
     def _check_flow(
-        self, principal: Principal, permission: str, resource: ResourceRef, scopes: Sequence[str] | None, token: str
+        self,
+        principal: Principal,
+        permission: str,
+        resource: ResourceRef,
+        scopes: Sequence[str] | None,
+        approval: ApprovalContext | None,
+        token: str,
+        context: Mapping[str, Any] | None = None,
     ) -> Flow[bool]:
-        res = yield from self._post(
-            "/evaluation",
-            {"subject": _subject(principal), **_evaluation(CheckItem(permission, resource))},
-            token,
-        )
-        decision = res.get("decision") if isinstance(res, dict) else None
-        context = res.get("context") if isinstance(res, dict) else None
-        return decision is True and _has_scopes(_granted_scopes(principal, _echoed(context)), scopes)
+        body: dict[str, Any] = {
+            "subject": _subject(principal, by_token=approval is not None),
+            **_evaluation(CheckItem(permission, resource)),
+        }
+        ctx = {**(context or {}), **(approval.context() if approval is not None else {})}
+        if ctx:
+            body["context"] = ctx
+        res = yield from self._post("/evaluation", body, token)
+        decision = _decision(res, principal, scopes, permission, None if resource.type == SYS_API else resource)
+        if decision.approval is not None:
+            raise decision.approval
+        return decision.allowed
 
     def _check_batch_flow(
         self, principal: Principal, items: Sequence[CheckItem], scopes: Sequence[str] | None, token: str
-    ) -> Flow[list[bool]]:
-        out: list[bool] = []
+    ) -> Flow[list[CheckDecision]]:
+        out: list[CheckDecision] = []
         for i in range(0, len(items), MAX_BATCH_ITEMS):
             chunk = items[i : i + MAX_BATCH_ITEMS]
             res = yield from self._post(
@@ -225,10 +282,8 @@ class AuthorizationClient:
             results = results if isinstance(results, list) else []
             if len(results) != len(chunk):
                 raise AuthorizationError(502, None, f"evaluations answered {len(results)} of {len(chunk)} items")
-            for r in results:
-                r = r if isinstance(r, dict) else {}
-                granted = _granted_scopes(principal, _echoed(r.get("context")))
-                out.append(r.get("decision") is True and _has_scopes(granted, scopes))
+            for item, r in zip(chunk, results, strict=True):
+                out.append(_decision(r, principal, scopes, item.permission, item.resource))
         return out
 
     def _list_flow(
@@ -262,9 +317,9 @@ class AuthorizationClient:
             if not isinstance(r, dict) or not _str(r.get("id")):
                 continue
             props: dict[str, Any] = r["properties"] if isinstance(r.get("properties"), dict) else {}
-            data.append(
-                {"roles": [], "name": "", **props, "id": r["id"], "resource_type": r.get("type") or resource_type}
-            )
+            row = {"roles": [], "name": "", **props, "id": r["id"], "resource_type": r.get("type") or resource_type}
+            row["approval_required"] = props.get("approval_required") is True or r.get("approval_required") is True
+            data.append(row)
         page_info: dict[str, Any] = res["page"] if isinstance(res.get("page"), dict) else {}
         total = page_info.get("total")
         return AccessibleResourcePage(
@@ -303,15 +358,62 @@ class AuthorizationClient:
     # --- sync -------------------------------------------------------------------------
 
     def check(
-        self, principal: Principal, permission: str, resource: ResourceRef, *, scopes: Sequence[str] | None = None
+        self,
+        principal: Principal,
+        permission: str,
+        resource: ResourceRef,
+        *,
+        scopes: Sequence[str] | None = None,
+        approval: ApprovalContext | None = None,
     ) -> bool:
-        """Whether the principal holds ``permission`` on ``resource``. A denial is ``False``; a refusal raises."""
-        return run(self._check_flow(principal, permission, resource, scopes, self._token.get()), self._http)
+        """
+        Whether the principal holds ``permission`` on ``resource``. A denial is
+        ``False``; a refusal raises :class:`~pontive.AuthorizationError`.
+
+        An allowed action an approval rule gates raises
+        :class:`~pontive.ApprovalRequiredError`, with the approval request when
+        there is one. Pass ``approval`` (an :class:`~pontive.ApprovalContext`,
+        possibly empty) when about to act: that action check is made by token,
+        creates the request the first time, and spends an approval once one
+        is given. Retry it the same way; the binding finds the request.
+        """
+        flow = self._check_flow(principal, permission, resource, scopes, approval, self._token.get())
+        return run(flow, self._http)
+
+    def check_api_scope(
+        self,
+        principal: Principal,
+        scope: str,
+        *,
+        api_id: str,
+        tool: str | None = None,
+        approval: ApprovalContext | None = None,
+    ) -> bool:
+        """
+        A tool gate's action check (pontive-spec 51 §10.2): the principal's
+        token, the scope as the action, ``sys_api`` with the API's id as the
+        resource. Pontive evaluates only the scope's approval rules, so it
+        answers allowed, or raises :class:`~pontive.ApprovalRequiredError`.
+        """
+        flow = self._check_flow(
+            principal,
+            scope,
+            ResourceRef(SYS_API, api_id),
+            None,
+            approval if approval is not None else ApprovalContext(),
+            self._token.get(),
+            {"tool": tool} if tool else None,
+        )
+        return run(flow, self._http)
 
     def check_batch(
         self, principal: Principal, items: Sequence[CheckItem], *, scopes: Sequence[str] | None = None
-    ) -> list[bool]:
-        """One answer per item, in order. Sent 100 evaluations per request."""
+    ) -> list[CheckDecision]:
+        """
+        One answer per item, in order, truthy when allowed. Sent 100
+        evaluations per request. An item that needs approval is falsy with its
+        :attr:`CheckDecision.approval`; a batch never creates or spends a request.
+        """
         if not items:
             return []
         return run(self._check_batch_flow(principal, items, scopes, self._token.get()), self._http)
@@ -329,7 +431,9 @@ class AuthorizationClient:
     ) -> AccessibleResourcePage:
         """
         The resources of one type the principal can reach, a page at a time.
-        A delegated principal's listing needs ``permission``.
+        A delegated principal's listing needs ``permission``. A row a rule
+        gates for this caller has ``approval_required`` True; a listing never
+        creates a request.
         """
         early = self._list_precheck(principal, resource_type, permission, scopes)
         if early is not None:
@@ -350,6 +454,7 @@ class AuthorizationClient:
         threshold: float = DEFAULT_FILTER_THRESHOLD,
         max_listed: int = DEFAULT_MAX_LISTED,
         scopes: Sequence[str] | None = None,
+        on_approval: OnApproval = "raise",
     ) -> list[T]:
         """
         The items the principal may access, in their order: a retrieval set
@@ -358,6 +463,12 @@ class AuthorizationClient:
         one is excluded. Up to ``threshold`` distinct ids are checked by batch;
         above it the principal's reach is listed (``math.inf`` always checks,
         ``0`` always lists).
+
+        An item whose access needs a person's approval raises
+        :class:`~pontive.ApprovalRequiredError` for the first such item
+        (``on_approval="raise"``), or is left out (``"exclude"``) or kept
+        (``"include"``, for a later action check). Filtering never creates a
+        request, so the error carries none.
         """
         self._filter_check(resource_type, permission)
         ids = self._distinct_ids(items, id_of)
@@ -368,7 +479,7 @@ class AuthorizationClient:
             answers = self.check_batch(
                 principal, [CheckItem(permission, ResourceRef(resource_type, i)) for i in ids], scopes=scopes
             )
-            allowed = {i for i, ok in zip(ids, answers, strict=True) if ok}
+            allowed = self._allowed_ids(ids, answers, on_approval)
         else:
             listed = 0
             page_token: str | None = None
@@ -381,37 +492,92 @@ class AuthorizationClient:
                     limit=_LIST_PAGE_SIZE,
                     scopes=scopes,
                 )
-                listed = self._take_page(res, listed, max_listed, resource_type, allowed)
+                listed = self._take_page(res, listed, max_listed, resource_type, permission, on_approval, allowed)
                 page_token = res.next_page_token if res.data else None
                 if not page_token:
                     break
         return [item for item in items if id_of(item) in allowed]
 
     @staticmethod
+    def _allowed_ids(ids: Sequence[str], answers: Sequence[CheckDecision], on_approval: OnApproval) -> set[str]:
+        allowed: set[str] = set()
+        for i, answer in zip(ids, answers, strict=True):
+            if answer.approval is not None:
+                if on_approval == "raise":
+                    raise answer.approval
+                if on_approval == "include":
+                    allowed.add(i)
+            elif answer:
+                allowed.add(i)
+        return allowed
+
+    @staticmethod
     def _take_page(
-        res: AccessibleResourcePage, listed: int, max_listed: int, resource_type: str, allowed: set[str]
+        res: AccessibleResourcePage,
+        listed: int,
+        max_listed: int,
+        resource_type: str,
+        permission: str,
+        on_approval: OnApproval,
+        allowed: set[str],
     ) -> int:
         if res.total is not None and res.total > max_listed:
             raise ListingTooLargeError(resource_type, max_listed)
         listed += len(res.data)
         if listed > max_listed:
             raise ListingTooLargeError(resource_type, max_listed)
-        # An ancestor listed only because something below it is reachable grants nothing.
-        allowed.update(r["id"] for r in res.data if not r.get("via_descendant"))
+        for r in res.data:
+            # An ancestor listed only because something below it is reachable grants nothing.
+            if r.get("via_descendant"):
+                continue
+            if r.get("approval_required"):
+                if on_approval == "raise":
+                    raise ApprovalRequiredError(permission=permission, resource=ResourceRef(resource_type, r["id"]))
+                if on_approval == "exclude":
+                    continue
+            allowed.add(r["id"])
         return listed
 
     # --- async ------------------------------------------------------------------------
 
     async def acheck(
-        self, principal: Principal, permission: str, resource: ResourceRef, *, scopes: Sequence[str] | None = None
+        self,
+        principal: Principal,
+        permission: str,
+        resource: ResourceRef,
+        *,
+        scopes: Sequence[str] | None = None,
+        approval: ApprovalContext | None = None,
     ) -> bool:
         """:meth:`check`, async."""
         token = await self._token.aget()
-        return await arun(self._check_flow(principal, permission, resource, scopes, token), self._http)
+        return await arun(self._check_flow(principal, permission, resource, scopes, approval, token), self._http)
+
+    async def acheck_api_scope(
+        self,
+        principal: Principal,
+        scope: str,
+        *,
+        api_id: str,
+        tool: str | None = None,
+        approval: ApprovalContext | None = None,
+    ) -> bool:
+        """:meth:`check_api_scope`, async."""
+        token = await self._token.aget()
+        flow = self._check_flow(
+            principal,
+            scope,
+            ResourceRef(SYS_API, api_id),
+            None,
+            approval if approval is not None else ApprovalContext(),
+            token,
+            {"tool": tool} if tool else None,
+        )
+        return await arun(flow, self._http)
 
     async def acheck_batch(
         self, principal: Principal, items: Sequence[CheckItem], *, scopes: Sequence[str] | None = None
-    ) -> list[bool]:
+    ) -> list[CheckDecision]:
         """:meth:`check_batch`, async."""
         if not items:
             return []
@@ -448,6 +614,7 @@ class AuthorizationClient:
         threshold: float = DEFAULT_FILTER_THRESHOLD,
         max_listed: int = DEFAULT_MAX_LISTED,
         scopes: Sequence[str] | None = None,
+        on_approval: OnApproval = "raise",
     ) -> list[T]:
         """:meth:`filter_accessible`, async."""
         self._filter_check(resource_type, permission)
@@ -459,7 +626,7 @@ class AuthorizationClient:
             answers = await self.acheck_batch(
                 principal, [CheckItem(permission, ResourceRef(resource_type, i)) for i in ids], scopes=scopes
             )
-            allowed = {i for i, ok in zip(ids, answers, strict=True) if ok}
+            allowed = self._allowed_ids(ids, answers, on_approval)
         else:
             listed = 0
             page_token: str | None = None
@@ -472,7 +639,7 @@ class AuthorizationClient:
                     limit=_LIST_PAGE_SIZE,
                     scopes=scopes,
                 )
-                listed = self._take_page(res, listed, max_listed, resource_type, allowed)
+                listed = self._take_page(res, listed, max_listed, resource_type, permission, on_approval, allowed)
                 page_token = res.next_page_token if res.data else None
                 if not page_token:
                     break
