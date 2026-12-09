@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/pontivehq/pontive-python/compare/v0.8.0...v0.9.0) (2026-12-09)
+
+
+### Features
+
+* agent approvals, with tool gates, approval-required checks and a CIBA client ([9efc77f](https://github.com/pontivehq/pontive-python/commit/9efc77fdaaded4cdf05f5507f201d06d92bc78b2))
+
+
+### Bug Fixes
+
+* check a root permission on the instance id, and leave gated items out of a filter by default ([c14411a](https://github.com/pontivehq/pontive-python/commit/c14411a7bd74f16da8bbea718e40b12788cb2928))
+
 ## [0.8.0](https://github.com/pontivehq/pontive-python/compare/v0.7.0...v0.8.0) (2026-12-05)
 
 
