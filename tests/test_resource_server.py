@@ -14,7 +14,6 @@ from pontive import (
     ApprovalUnavailableError,
     BearerError,
     ClientCredentials,
-    ConfigurationError,
     MetadataFetch,
     ResourceServer,
 )
@@ -575,7 +574,8 @@ class TestApprovalPermissions:
         )
         assert pdp.auth == [f"Bearer {SECRET_KEY}"]
         monkeypatch.setenv("PONTIVE_SECRET_KEY", "no-region")
-        with pytest.raises(ConfigurationError):
+        # Answered per request: closed, never a 500.
+        with pytest.raises(ApprovalUnavailableError, match="names no region"):
             make_rs(issuer).verify_token(
                 issuer.access_token(instance="inst_1", approval_permissions=["p"]), permissions=["p"]
             )
@@ -680,3 +680,84 @@ class TestToolGates:
         rs.authorize_tool(p, "write_file", {})
         assert pdp.bodies[0]["resource"] == {"type": "sys_api", "id": "api_9"}
         assert pdp.bodies[0]["context"]["approval"]["summary"] == "Call Write a file"
+
+
+def _refused(status: int, body: Any = None) -> Any:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body) if body is not None else httpx.Response(status, text="down")
+
+    return handle
+
+
+def _unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused", request=request)
+
+
+# Pontive cannot answer the action check: every one fails closed as approval_unavailable.
+UNANSWERED = [
+    pytest.param(_refused(401, {"error": {"code": "unauthorized", "message": "bad key"}}), id="401"),
+    pytest.param(_refused(403, {"error": {"code": "forbidden", "message": "no sys:authz:check"}}), id="403"),
+    pytest.param(_refused(500), id="500"),
+    pytest.param(_refused(503, {"error": "temporarily_unavailable"}), id="503"),
+    pytest.param(_refused(404, {"error": {"code": "not_found"}}), id="404"),
+    pytest.param(_refused(429, {"error": {"code": "rate_limited"}}), id="429"),
+    pytest.param(lambda r: httpx.Response(200, text="<html>"), id="not-json"),
+    pytest.param(_unreachable, id="unreachable"),
+]
+
+
+class TestGatesFailClosed:
+    SCOPES = [{"key": "files:write", "tools": [{"name": "write_file"}]}]
+
+    def make(self, issuer: MockIssuer, handler: Any, **kwargs: Any) -> ResourceServer:
+        issuer.extra[AUTHZ_HOST] = handler
+        kwargs.setdefault("secret_key", SECRET_KEY)
+        return make_rs(issuer, scopes=self.SCOPES, api_id="api_1", **kwargs)
+
+    @pytest.mark.parametrize("handler", UNANSWERED)
+    async def test_permission_gate(self, issuer: MockIssuer, handler: Any) -> None:
+        rs = self.make(issuer, handler)
+        token = issuer.access_token(org_id="org_1", approval_permissions=["invoice:pay"])
+        with pytest.raises(ApprovalUnavailableError) as err:
+            rs.verify_token(token, permissions=["invoice:pay"])
+        assert err.value.to_response().status == 403
+        assert json.loads(err.value.to_response().body) == {"error": {"code": "approval_unavailable"}}
+        with pytest.raises(ApprovalUnavailableError):
+            await rs.averify_token(token, permissions=["invoice:pay"])
+
+    @pytest.mark.parametrize("handler", UNANSWERED)
+    async def test_tool_gate(self, issuer: MockIssuer, handler: Any) -> None:
+        rs = self.make(issuer, handler)
+        p = rs.verify_token(issuer.access_token(scope="files:write", approval_scopes=["files:write"]))
+        call = {"method": "tools/call", "params": {"name": "write_file", "arguments": {"path": "a"}}}
+        with pytest.raises(ApprovalUnavailableError):
+            rs.authorize_tool(p, "write_file", {"path": "a"})
+        with pytest.raises(ApprovalUnavailableError):
+            await rs.aauthorize_tool(p, "write_file", {"path": "a"})
+        with pytest.raises(ApprovalUnavailableError):
+            rs.authorize_tool_calls(p, call)
+        with pytest.raises(ApprovalUnavailableError):
+            await rs.aauthorize_tool_calls(p, [call])
+
+    def test_a_token_pontive_refuses_is_a_401(self, issuer: MockIssuer) -> None:
+        rs = self.make(issuer, _refused(400, {"error": {"code": "invalid_token", "message": "revoked"}}))
+        with pytest.raises(BearerError) as err:
+            rs.verify_token(issuer.access_token(org_id="org_1", approval_permissions=["p"]), permissions=["p"])
+        assert (err.value.status, err.value.code) == (401, "invalid_token")
+
+    async def test_a_refused_credential_exchange(self, issuer: MockIssuer) -> None:
+        from pontive import AuthorizationClient
+
+        issuer.token_handler = lambda form, request: httpx.Response(401, json={"error": "invalid_client"})
+        authz = AuthorizationClient(
+            management_url="https://api.us.pontive.com",
+            issuer=ISSUER,
+            credential=ClientCredentials("sa_1", "wrong"),
+            **issuer.clients(),
+        )
+        rs = self.make(issuer, _refused(500), secret_key=None, authorization=authz)
+        p = rs.verify_token(issuer.access_token(scope="files:write", approval_scopes=["files:write"]))
+        with pytest.raises(ApprovalUnavailableError, match="invalid_client"):
+            await rs.aauthorize_tool(p, "write_file")
+        with pytest.raises(ApprovalUnavailableError):
+            rs.verify_token(issuer.access_token(org_id="org_1", approval_permissions=["p"]), permissions=["p"])

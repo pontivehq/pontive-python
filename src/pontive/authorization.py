@@ -41,7 +41,14 @@ from ._management import (
 from ._oidc import Oidc
 from ._util import trim_slash
 from .approval import ApprovalContext, approval_error_of
-from .errors import ApprovalRequiredError, AuthorizationError, ConfigurationError, ListingTooLargeError
+from .errors import (
+    ApprovalRequiredError,
+    ApprovalUnavailableError,
+    AuthorizationError,
+    ConfigurationError,
+    ListingTooLargeError,
+    PontiveError,
+)
 from .resource_server import Principal
 
 __all__ = [
@@ -163,6 +170,25 @@ def _subject(principal: Principal, by_token: bool = False) -> dict[str, str]:
     if by_token or principal.is_delegated:
         return {"type": "token", "id": principal.token}
     return {"type": principal.kind, "id": principal.sub}
+
+
+def _unavailable(err: Exception, action: str) -> ApprovalUnavailableError | None:
+    """
+    An action check Pontive could not answer, as ``approval_unavailable``:
+    the credential refused (401, 403), the authz host down (5xx) or
+    unreachable, the credential exchange failed, or an answer that is not
+    JSON. Failing closed: the gated action is never allowed.
+    """
+    if isinstance(err, ApprovalRequiredError):
+        return None
+    if isinstance(err, AuthorizationError):
+        if err.status not in (401, 403) and err.status < 500:
+            return None
+    elif not isinstance(err, (PontiveError, httpx.HTTPError)):
+        return None
+    return ApprovalUnavailableError(
+        f"{action} needs a person's approval, and Pontive could not be asked: {err}", permission=action
+    )
 
 
 def _decision(
@@ -376,9 +402,19 @@ class AuthorizationClient:
         possibly empty) when about to act: that action check is made by token,
         creates the request the first time, and spends an approval once one
         is given. Retry it the same way; the binding finds the request.
+
+        An action check Pontive cannot answer (its credential refused, the
+        host down or unreachable) raises
+        :class:`~pontive.ApprovalUnavailableError`: never allowed.
         """
-        flow = self._check_flow(principal, permission, resource, scopes, approval, self._token.get())
-        return run(flow, self._http)
+        try:
+            flow = self._check_flow(principal, permission, resource, scopes, approval, self._token.get())
+            return run(flow, self._http)
+        except Exception as err:
+            failed = _unavailable(err, permission) if approval is not None else None
+            if failed is not None:
+                raise failed from err
+            raise
 
     def check_api_scope(
         self,
@@ -393,18 +429,25 @@ class AuthorizationClient:
         A tool gate's action check (pontive-spec 51 §10.2): the principal's
         token, the scope as the action, ``sys_api`` with the API's id as the
         resource. Pontive evaluates only the scope's approval rules, so it
-        answers allowed, or raises :class:`~pontive.ApprovalRequiredError`.
+        answers allowed, or raises :class:`~pontive.ApprovalRequiredError`;
+        :class:`~pontive.ApprovalUnavailableError` when it cannot be asked.
         """
-        flow = self._check_flow(
-            principal,
-            scope,
-            ResourceRef(SYS_API, api_id),
-            None,
-            approval if approval is not None else ApprovalContext(),
-            self._token.get(),
-            {"tool": tool} if tool else None,
-        )
-        return run(flow, self._http)
+        try:
+            flow = self._check_flow(
+                principal,
+                scope,
+                ResourceRef(SYS_API, api_id),
+                None,
+                approval if approval is not None else ApprovalContext(),
+                self._token.get(),
+                {"tool": tool} if tool else None,
+            )
+            return run(flow, self._http)
+        except Exception as err:
+            failed = _unavailable(err, scope)
+            if failed is not None:
+                raise failed from err
+            raise
 
     def check_batch(
         self, principal: Principal, items: Sequence[CheckItem], *, scopes: Sequence[str] | None = None
@@ -550,8 +593,14 @@ class AuthorizationClient:
         approval: ApprovalContext | None = None,
     ) -> bool:
         """:meth:`check`, async."""
-        token = await self._token.aget()
-        return await arun(self._check_flow(principal, permission, resource, scopes, approval, token), self._http)
+        try:
+            token = await self._token.aget()
+            return await arun(self._check_flow(principal, permission, resource, scopes, approval, token), self._http)
+        except Exception as err:
+            failed = _unavailable(err, permission) if approval is not None else None
+            if failed is not None:
+                raise failed from err
+            raise
 
     async def acheck_api_scope(
         self,
@@ -563,17 +612,23 @@ class AuthorizationClient:
         approval: ApprovalContext | None = None,
     ) -> bool:
         """:meth:`check_api_scope`, async."""
-        token = await self._token.aget()
-        flow = self._check_flow(
-            principal,
-            scope,
-            ResourceRef(SYS_API, api_id),
-            None,
-            approval if approval is not None else ApprovalContext(),
-            token,
-            {"tool": tool} if tool else None,
-        )
-        return await arun(flow, self._http)
+        try:
+            token = await self._token.aget()
+            flow = self._check_flow(
+                principal,
+                scope,
+                ResourceRef(SYS_API, api_id),
+                None,
+                approval if approval is not None else ApprovalContext(),
+                token,
+                {"tool": tool} if tool else None,
+            )
+            return await arun(flow, self._http)
+        except Exception as err:
+            failed = _unavailable(err, scope)
+            if failed is not None:
+                raise failed from err
+            raise
 
     async def acheck_batch(
         self, principal: Principal, items: Sequence[CheckItem], *, scopes: Sequence[str] | None = None

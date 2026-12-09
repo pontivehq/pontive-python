@@ -33,7 +33,14 @@ from ._management import ManagementCredential, ManagementTokenSource, management
 from ._oidc import Oidc
 from ._util import now, string_list, trim_slash
 from .approval import ApprovalContext, details_digest
-from .errors import ApprovalRequiredError, ApprovalUnavailableError, BearerError, ConfigurationError, PontiveError
+from .errors import (
+    ApprovalRequiredError,
+    ApprovalUnavailableError,
+    AuthorizationError,
+    BearerError,
+    ConfigurationError,
+    PontiveError,
+)
 from .http import AuthResponse, HeadersLike
 
 if TYPE_CHECKING:
@@ -511,7 +518,11 @@ class ResourceServer:
         principal, gated = run(self._verify_flow(token, list(scopes), list(roles), list(permissions)), self._http)
         for permission in gated:
             authz, resource = self._permission_gate(principal, permission)
-            if not authz.check(principal, permission, resource, approval=ApprovalContext()):
+            try:
+                allowed = authz.check(principal, permission, resource, approval=ApprovalContext())
+            except AuthorizationError as err:
+                raise self._gate_error(err, permission) from err
+            if not allowed:
                 raise self._insufficient_permission(f"Pontive refused the permission {permission}")
         return principal
 
@@ -528,7 +539,11 @@ class ResourceServer:
         principal, gated = await arun(flow, self._http)
         for permission in gated:
             authz, resource = self._permission_gate(principal, permission)
-            if not await authz.acheck(principal, permission, resource, approval=ApprovalContext()):
+            try:
+                allowed = await authz.acheck(principal, permission, resource, approval=ApprovalContext())
+            except AuthorizationError as err:
+                raise self._gate_error(err, permission) from err
+            if not allowed:
                 raise self._insufficient_permission(f"Pontive refused the permission {permission}")
         return principal
 
@@ -548,7 +563,8 @@ class ResourceServer:
 
                 region = secret_key_region(key)
                 if region is None:
-                    raise ConfigurationError(
+                    # Answered per request, so fail closed rather than with a 500.
+                    raise ApprovalUnavailableError(
                         "resource server: the secret key names no region; pass authorization=AuthorizationClient(...)"
                     )
                 self._authorization = AuthorizationClient(
@@ -558,6 +574,18 @@ class ResourceServer:
                     async_http_client=self._http_clients[1],
                 )
             return self._authorization
+
+    def _gate_error(self, err: AuthorizationError, action: str) -> PontiveError:
+        """
+        What a gated call answers when Pontive refused its action check in a way
+        the authorization client leaves to the caller: a token Pontive no
+        longer accepts is a ``401``; anything else is ``approval_unavailable``.
+        """
+        if err.code == "invalid_token":
+            return self._unauthorized([], "Pontive refused the token", True)
+        return ApprovalUnavailableError(
+            f"{action} needs a person's approval, and Pontive could not be asked: {err}", permission=action
+        )
 
     def _permission_gate(self, principal: Principal, permission: str) -> tuple[AuthorizationClient, ResourceRef]:
         from .authorization import ResourceRef
@@ -846,7 +874,11 @@ class ResourceServer:
         gate = self._tool_gate(principal, name, held, index.titles, arguments, approval_request_id)
         if gate is not None:
             authz, scope, api_id, approval = gate
-            if not authz.check_api_scope(principal, scope, api_id=api_id, tool=name, approval=approval):
+            try:
+                allowed = authz.check_api_scope(principal, scope, api_id=api_id, tool=name, approval=approval)
+            except AuthorizationError as err:
+                raise self._gate_error(err, scope) from err
+            if not allowed:
                 raise self._tool_refused(name)
 
     async def aauthorize_tool(
@@ -863,7 +895,11 @@ class ResourceServer:
         gate = self._tool_gate(principal, name, held, index.titles, arguments, approval_request_id)
         if gate is not None:
             authz, scope, api_id, approval = gate
-            if not await authz.acheck_api_scope(principal, scope, api_id=api_id, tool=name, approval=approval):
+            try:
+                allowed = await authz.acheck_api_scope(principal, scope, api_id=api_id, tool=name, approval=approval)
+            except AuthorizationError as err:
+                raise self._gate_error(err, scope) from err
+            if not allowed:
                 raise self._tool_refused(name)
 
     @staticmethod

@@ -11,6 +11,7 @@ import pytest
 from pontive import (
     ApprovalContext,
     ApprovalRequiredError,
+    ApprovalUnavailableError,
     AuthorizationClient,
     AuthorizationError,
     CheckItem,
@@ -440,3 +441,59 @@ class TestApprovals:
                 on_approval="raise",
             )
         assert err.value.request is None and err.value.resource == ResourceRef("doc", "b")
+
+
+class TestActionChecksFailClosed:
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            lambda p, b: httpx.Response(401, json={"error": {"code": "unauthorized"}}),
+            lambda p, b: httpx.Response(403, json={"error": {"code": "forbidden"}}),
+            lambda p, b: httpx.Response(502, text="bad gateway"),
+            lambda p, b: httpx.Response(200, text="not json"),
+        ],
+        ids=["401", "403", "502", "not-json"],
+    )
+    async def test_unanswered_action_checks(self, answer: Any) -> None:
+        authz = Authz(answer)
+        res = ResourceRef("invoice", "res_1")
+        with pytest.raises(ApprovalUnavailableError):
+            client(authz).check(principal(), "invoice_pay", res, approval=ApprovalContext())
+        with pytest.raises(ApprovalUnavailableError):
+            await client(authz).acheck(principal(), "invoice_pay", res, approval=ApprovalContext())
+        with pytest.raises(ApprovalUnavailableError):
+            client(authz).check_api_scope(DELEGATED, "files:write", api_id="api_1")
+        with pytest.raises(ApprovalUnavailableError):
+            await client(authz).acheck_api_scope(DELEGATED, "files:write", api_id="api_1")
+
+    async def test_unreachable(self) -> None:
+        def down(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        transport = httpx.MockTransport(down)
+        c = AuthorizationClient(
+            management_url="https://api.us.pontive.test",
+            credential="sk",
+            http_client=httpx.Client(transport=transport),
+            async_http_client=httpx.AsyncClient(transport=transport),
+        )
+        with pytest.raises(ApprovalUnavailableError):
+            c.check(principal(), "p", ResourceRef("doc", "d"), approval=ApprovalContext())
+        with pytest.raises(ApprovalUnavailableError):
+            await c.acheck_api_scope(DELEGATED, "s", api_id="api_1")
+        # A check that is not an action check keeps its own errors.
+        with pytest.raises(httpx.ConnectError):
+            c.check(principal(), "p", ResourceRef("doc", "d"))
+
+    def test_a_bad_request_and_plain_checks_keep_their_errors(self) -> None:
+        bad = Authz(lambda p, b: httpx.Response(400, json={"error": {"code": "invalid_token"}}))
+        with pytest.raises(AuthorizationError) as err:
+            client(bad).check(principal(), "p", ResourceRef("doc", "d"), approval=ApprovalContext())
+        assert type(err.value) is AuthorizationError and err.value.code == "invalid_token"
+        refused = Authz(lambda p, b: httpx.Response(401, json={"error": {"code": "unauthorized"}}))
+        with pytest.raises(AuthorizationError):
+            client(refused).check(principal(), "p", ResourceRef("doc", "d"))
+        with pytest.raises(AuthorizationError):
+            client(refused).check_batch(principal(), [CheckItem("p", ResourceRef("doc", "d"))])
+        with pytest.raises(AuthorizationError):
+            client(refused).filter_accessible(principal(), ["d"], lambda i: i, resource_type="doc", permission="p")

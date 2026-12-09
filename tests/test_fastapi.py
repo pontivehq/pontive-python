@@ -89,6 +89,20 @@ class TestResourceServer:
         res = client.post("/invoices/pay", headers={"authorization": f"Bearer {token}"})
         assert res.status_code == 200
 
+    @pytest.mark.parametrize("status", [401, 403, 503, 0])
+    def test_approval_unavailable_is_a_403_never_a_500(self, issuer: MockIssuer, status: int) -> None:
+        def authz(request: httpx.Request) -> httpx.Response:
+            if not status:
+                raise httpx.ConnectError("refused", request=request)
+            return httpx.Response(status, json={"error": {"code": "refused"}})
+
+        issuer.extra["https://authz.us.pontive.com"] = authz
+        client = rs_app(issuer)
+        token = issuer.access_token(org_id="org_1", approval_permissions=["invoice:pay"])
+        res = client.post("/invoices/pay", headers={"authorization": f"Bearer {token}"})
+        assert res.status_code == 403
+        assert res.json() == {"error": {"code": "approval_unavailable"}}
+
     def test_metadata_routes(self, issuer: MockIssuer) -> None:
         client = rs_app(issuer)
         res = client.get("/.well-known/oauth-protected-resource")

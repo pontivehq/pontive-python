@@ -187,3 +187,12 @@ class TestRequireTool:
     async def test_without_a_principal(self, issuer: MockIssuer) -> None:
         with pytest.raises(tool_error(), match="TokenVerifier"):
             await require_tool(make_rs(issuer), SimpleNamespace(), "write_file")
+
+
+async def test_require_tool_when_pontive_cannot_be_asked(issuer: MockIssuer) -> None:
+    gate = Gate(issuer, [])
+    issuer.extra["https://authz.us.pontive.com"] = lambda r: httpx.Response(
+        401, json={"error": {"code": "unauthorized"}}
+    )
+    with pytest.raises(tool_error(), match="cannot ask for"):
+        await gate.call(Session(url_mode=True))
