@@ -261,8 +261,8 @@ A delegated principal is checked by token, as the user-and-agent pair; anything
 else by subject. A denial is `False`; a refused request raises
 `AuthorizationError` with `status` and `code`. An action a person must approve
 first raises `ApprovalRequiredError` (below); `check_batch` answers it per
-item (`CheckDecision`, falsy, with `.approval`), and `filter_accessible` raises
-it, or leaves such items out or keeps them (`on_approval="exclude"` or `"include"`).
+item (`CheckDecision`, falsy, with `.approval`), and `filter_accessible` leaves
+such items out, or keeps them or raises (`on_approval="include"` or `"raise"`).
 
 ## Agent approvals
 
@@ -303,7 +303,8 @@ check always goes by token, so a third-party client's call meets its rules.
 permission leaves the token's `permissions` claim and is listed in
 `approval_permissions`. `principal.has_permissions(...)` raises
 `ApprovalRequiredError` for one, and `require_bearer(rs, permissions=[...])`
-makes the action check on the token's organization (or the root): allowed, or
+makes the action check on the token's organization, else on the root (its
+`instance` claim; a token with neither fails closed with `approval_unavailable`): allowed, or
 `403` `approval_required` with the URL.
 
 **Tool gates.** A tool whose scope is in the token's `approval_scopes` is

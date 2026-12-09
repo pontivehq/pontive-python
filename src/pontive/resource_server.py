@@ -504,7 +504,8 @@ class ResourceServer:
         must be held.
 
         A permission in the token's ``approval_permissions`` makes an action
-        check on the token's organization (or the root): allowed, or
+        check on the token's organization, else on the root (the token's
+        ``instance``; with neither, ``approval_unavailable``): allowed, or
         :class:`~pontive.ApprovalRequiredError` with the approval request.
         """
         principal, gated = run(self._verify_flow(token, list(scopes), list(roles), list(permissions)), self._http)
@@ -568,9 +569,18 @@ class ResourceServer:
                 "to ask Pontive with",
                 permission=permission,
             )
-        # A token's permissions are the organization's it is scoped to, or the root's.
-        resource = ResourceRef("org", principal.org_id) if principal.org_id else ResourceRef("root", "root")
-        return authz, resource
+        # A token's permissions are the organization's it is scoped to, or the
+        # root's, whose object id is the instance id (the token's instance claim).
+        if principal.org_id:
+            return authz, ResourceRef("org", principal.org_id)
+        instance = principal.claims.get("instance")
+        if not isinstance(instance, str) or not instance:
+            raise ApprovalUnavailableError(
+                f"the permission {permission} needs a person's approval, and the token names neither an "
+                "organization nor an instance to check it on",
+                permission=permission,
+            )
+        return authz, ResourceRef("root", instance)
 
     def _tool_gate(
         self,

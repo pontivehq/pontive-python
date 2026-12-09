@@ -454,7 +454,7 @@ class AuthorizationClient:
         threshold: float = DEFAULT_FILTER_THRESHOLD,
         max_listed: int = DEFAULT_MAX_LISTED,
         scopes: Sequence[str] | None = None,
-        on_approval: OnApproval = "raise",
+        on_approval: OnApproval = "exclude",
     ) -> list[T]:
         """
         The items the principal may access, in their order: a retrieval set
@@ -464,10 +464,10 @@ class AuthorizationClient:
         above it the principal's reach is listed (``math.inf`` always checks,
         ``0`` always lists).
 
-        An item whose access needs a person's approval raises
-        :class:`~pontive.ApprovalRequiredError` for the first such item
-        (``on_approval="raise"``), or is left out (``"exclude"``) or kept
-        (``"include"``, for a later action check). Filtering never creates a
+        An item whose access needs a person's approval is left out
+        (``on_approval="exclude"``, the default), kept (``"include"``, for a
+        later action check), or raises :class:`~pontive.ApprovalRequiredError`
+        for the first such item (``"raise"``). Filtering never creates a
         request, so the error carries none.
         """
         self._filter_check(resource_type, permission)
@@ -614,7 +614,7 @@ class AuthorizationClient:
         threshold: float = DEFAULT_FILTER_THRESHOLD,
         max_listed: int = DEFAULT_MAX_LISTED,
         scopes: Sequence[str] | None = None,
-        on_approval: OnApproval = "raise",
+        on_approval: OnApproval = "exclude",
     ) -> list[T]:
         """:meth:`filter_accessible`, async."""
         self._filter_check(resource_type, permission)

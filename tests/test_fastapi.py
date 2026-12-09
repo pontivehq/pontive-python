@@ -75,7 +75,7 @@ class TestResourceServer:
         ]
         issuer.extra["https://authz.us.pontive.com"] = lambda r: httpx.Response(200, json=answers.pop(0))
         client = rs_app(issuer)
-        token = issuer.access_token(approval_permissions=["invoice:pay"])
+        token = issuer.access_token(instance="inst_1", approval_permissions=["invoice:pay"])
         res = client.post("/invoices/pay", headers={"authorization": f"Bearer {token}"})
         assert res.status_code == 403 and res.headers["retry-after"] == "5"
         assert res.json() == {

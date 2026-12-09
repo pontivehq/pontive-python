@@ -530,9 +530,13 @@ class TestApprovalPermissions:
             "resource": {"type": "org", "id": "org_1"},
             "context": {"approval": {}},
         }
-        # A root token's permissions are the root's.
-        rs.verify_token(issuer.access_token(approval_permissions=["invoice:pay"]), permissions=["invoice:pay"])
-        assert pdp.bodies[1]["resource"] == {"type": "root", "id": "root"}
+        # A root token's permissions are the root's, whose id is the instance's.
+        root = issuer.access_token(instance="inst_1", approval_permissions=["invoice:pay"])
+        rs.verify_token(root, permissions=["invoice:pay"])
+        assert pdp.bodies[1]["resource"] == {"type": "root", "id": "inst_1"}
+        # Neither an organization nor an instance: nothing to check on, so refused.
+        with pytest.raises(ApprovalUnavailableError):
+            rs.verify_token(issuer.access_token(approval_permissions=["invoice:pay"]), permissions=["invoice:pay"])
         # Nothing gated, nothing asked.
         rs.verify_token(issuer.access_token(permissions=["invoice:pay"]), permissions=["invoice:pay"])
         assert len(pdp.bodies) == 2
@@ -540,7 +544,7 @@ class TestApprovalPermissions:
     async def test_route_answers_approval_required(self, issuer: MockIssuer) -> None:
         Pdp(issuer, REQUIRED)
         rs = make_rs(issuer, secret_key=SECRET_KEY)
-        token = issuer.access_token(approval_permissions=["invoice:pay"])
+        token = issuer.access_token(instance="inst_1", approval_permissions=["invoice:pay"])
         with pytest.raises(ApprovalRequiredError) as err:
             await rs.averify_token(token, permissions=["invoice:pay"])
         assert err.value.request_id == "apr_1"
@@ -553,24 +557,28 @@ class TestApprovalPermissions:
         Pdp(issuer, {"decision": False})
         rs = make_rs(issuer, secret_key=SECRET_KEY)
         with pytest.raises(BearerError) as err:
-            rs.verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+            rs.verify_token(issuer.access_token(instance="inst_1", approval_permissions=["p"]), permissions=["p"])
         assert err.value.code == "insufficient_permission"
 
     def test_without_a_key_fails_closed(self, issuer: MockIssuer, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("PONTIVE_SECRET_KEY", raising=False)
         rs = make_rs(issuer)
         with pytest.raises(ApprovalUnavailableError) as err:
-            rs.verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+            rs.verify_token(issuer.access_token(instance="inst_1", approval_permissions=["p"]), permissions=["p"])
         assert err.value.reason == "approval_unavailable"
 
     def test_key_from_the_environment(self, issuer: MockIssuer, monkeypatch: pytest.MonkeyPatch) -> None:
         pdp = Pdp(issuer)
         monkeypatch.setenv("PONTIVE_SECRET_KEY", SECRET_KEY)
-        make_rs(issuer).verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+        make_rs(issuer).verify_token(
+            issuer.access_token(instance="inst_1", approval_permissions=["p"]), permissions=["p"]
+        )
         assert pdp.auth == [f"Bearer {SECRET_KEY}"]
         monkeypatch.setenv("PONTIVE_SECRET_KEY", "no-region")
         with pytest.raises(ConfigurationError):
-            make_rs(issuer).verify_token(issuer.access_token(approval_permissions=["p"]), permissions=["p"])
+            make_rs(issuer).verify_token(
+                issuer.access_token(instance="inst_1", approval_permissions=["p"]), permissions=["p"]
+            )
 
 
 class TestToolGates:

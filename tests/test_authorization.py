@@ -394,8 +394,14 @@ class TestApprovals:
             principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p", on_approval=on_approval
         )
         assert got == kept
+        # Gated items are left out by default.
+        assert client(authz).filter_accessible(
+            principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p"
+        ) == ["a"]
         with pytest.raises(ApprovalRequiredError) as err:
-            client(authz).filter_accessible(principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p")
+            client(authz).filter_accessible(
+                principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p", on_approval="raise"
+            )
         assert err.value.resource == ResourceRef("doc", "b")
 
     async def test_listing_rows_and_filter_by_listing(self) -> None:
@@ -421,11 +427,16 @@ class TestApprovals:
             resource_type="doc",
             permission="p",
             threshold=0,
-            on_approval="exclude",
         )
         assert kept == ["a"]
         with pytest.raises(ApprovalRequiredError) as err:
             await client(authz).afilter_accessible(
-                principal(), ["a", "b"], lambda i: i, resource_type="doc", permission="p", threshold=0
+                principal(),
+                ["a", "b"],
+                lambda i: i,
+                resource_type="doc",
+                permission="p",
+                threshold=0,
+                on_approval="raise",
             )
         assert err.value.request is None and err.value.resource == ResourceRef("doc", "b")
