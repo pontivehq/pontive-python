@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/pontivehq/pontive-python/compare/v0.9.0...v0.10.0) (2026-12-09)
+
+
+### Features
+
+* management clients for approval rules and requests, make-default, and billing alerts, coupons and package migrations ([5c11c48](https://github.com/pontivehq/pontive-python/commit/5c11c48f79163bdaa2946fc3d6ce9fb2ea7bacc2))
+
 ## [0.9.0](https://github.com/pontivehq/pontive-python/compare/v0.8.0...v0.9.0) (2026-12-09)
 
 
