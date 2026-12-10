@@ -38,8 +38,10 @@ def test_tamper_and_wrong_secret() -> None:
     value = seal({"a": 1}, SECRET, 60)
     head, key, iv, ciphertext, tag = value.split(".")
     for bad in (
-        ".".join([head, key, iv, ciphertext[:-1] + ("A" if ciphertext[-1] != "A" else "B"), tag]),
-        ".".join([head, key, iv, ciphertext, tag[:-2] + "AA"]),
+        # The first character of a base64url segment is all data; the last may
+        # carry unused bits, so changing it can leave the bytes as they were.
+        ".".join([head, key, iv, ("A" if ciphertext[0] != "A" else "B") + ciphertext[1:], tag]),
+        ".".join([head, key, iv, ciphertext, ("A" if tag[0] != "A" else "B") + tag[1:]]),
         ".".join(["eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4R0NNIn0", key, iv, ciphertext, tag]),
         value + ".x",
         "",
