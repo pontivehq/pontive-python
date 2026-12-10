@@ -84,7 +84,7 @@ class Tokens:
                     "access_token": self.issuer.access_token(aud=CLIENT_ID, gen=self.generation),
                     "token_type": "Bearer",
                     "expires_in": self.expires_in,
-                    "refresh_token": f"rt{self.generation}",
+                    "refresh_token": f"refresh-token-{self.generation}",
                     "id_token": self.issuer.id_token(self.nonce),
                 },
             )
@@ -101,7 +101,7 @@ class Tokens:
                 json={
                     "access_token": self.issuer.access_token(aud=CLIENT_ID, gen=self.generation, **extra),
                     "expires_in": self.expires_in,
-                    "refresh_token": f"rt{self.generation}",
+                    "refresh_token": f"refresh-token-{self.generation}",
                 },
             )
         return httpx.Response(400, json={"error": "unsupported_grant_type"})
@@ -188,7 +188,7 @@ class TestSignIn:
         assert session.claims["gen"] == 1
         assert session.expires_at == pytest.approx(time.time() + 900, abs=5)
         assert not hasattr(session, "refresh_token")
-        assert "rt1" not in jar.header  # sealed
+        assert "refresh-token-1" not in jar.header  # sealed
 
     def test_refuses_a_mismatched_state(self, issuer: MockIssuer) -> None:
         auth = make_auth(issuer)
@@ -270,13 +270,13 @@ class TestRefresh:
         jar, _ = sign_in(auth, tokens)
         clock.advance(70)
         out = auth.refresh(req("/page", jar.header))
-        assert tokens.calls[-1]["refresh_token"] == "rt1"
+        assert tokens.calls[-1]["refresh_token"] == "refresh-token-1"
         assert out.session is not None and out.session.claims["gen"] == 2
         assert out.set_cookies and parse_cookies(out.cookie_header) != parse_cookies(jar.header)
         jar.apply(out.set_cookies)
         clock.advance(31 + 70)
         auth.refresh(req("/page", jar.header))
-        assert tokens.calls[-1]["refresh_token"] == "rt2"
+        assert tokens.calls[-1]["refresh_token"] == "refresh-token-2"
 
     def test_one_refresh_for_concurrent_threads(self, issuer: MockIssuer, clock: Clock) -> None:
         auth = make_auth(issuer)
