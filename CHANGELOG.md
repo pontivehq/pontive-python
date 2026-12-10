@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/pontivehq/pontive-python/compare/v0.10.0...v0.10.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* an approval gate Pontive cannot answer fails closed as approval_unavailable ([0b0921e](https://github.com/pontivehq/pontive-python/commit/0b0921e3172d866086a9b27938e84d8e45fae18b))
+
 ## [0.10.0](https://github.com/pontivehq/pontive-python/compare/v0.9.0...v0.10.0) (2026-12-09)
 
 
