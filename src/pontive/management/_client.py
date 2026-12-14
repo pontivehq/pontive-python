@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from types import TracebackType
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,6 +17,16 @@ from .._util import trim_slash
 from ..errors import ConfigurationError
 from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
 from ._generated.namespaces import AsyncNamespaces, Namespaces
+from ._usage import (
+    AsyncEntitlements,
+    AsyncUsage,
+    Entitlements,
+    Usage,
+    UsageErrorHandler,
+    _AsyncPayer,
+    _Customers,
+    _SyncPayer,
+)
 
 _SECRET_KEY = re.compile(r"^pontive_sk_(?:sandbox_)?([a-z]{2})_")
 _ISSUER_REGION = re.compile(r"(?:^|\.)auth\.([a-z0-9]+)\.", re.IGNORECASE)
@@ -129,7 +140,17 @@ class Pontive(Namespaces):
     Every argument is optional and falls back to its environment variable.
     The secret key names its region, which picks ``api.{region}.pontive.com``.
     Results are plain dicts, typed with :mod:`pontive.management.types`.
+
+    ``client.usage`` and ``client.entitlements`` attribute usage, checks and
+    consumes to a verified token (``from_token``). Usage is sent in batches:
+    :meth:`close` (or leaving ``with Pontive() as client``) sends what is
+    left, as interpreter exit does.
     """
+
+    #: Usage events, batched; ``from_token`` attributes them to a verified token.
+    usage: Usage
+    #: Checks and consumes for a verified token.
+    entitlements: Entitlements
 
     def __init__(
         self,
@@ -147,6 +168,7 @@ class Pontive(Namespaces):
         timeout: float = DEFAULT_TIMEOUT,
         http_client: httpx.Client | None = None,
         env: Mapping[str, str] | None = None,
+        on_usage_error: UsageErrorHandler | None = None,
     ) -> None:
         """
         :param secret_key: The instance's secret key, ``pontive_sk_…``. Default: ``PONTIVE_SECRET_KEY``.
@@ -167,6 +189,9 @@ class Pontive(Namespaces):
         :param timeout: Seconds each attempt may take.
         :param http_client: The ``httpx.Client`` to send with.
         :param env: The environment to fall back to. Default: ``os.environ``.
+        :param on_usage_error: Receives tracked usage events that were not stored, as a
+            :class:`~pontive.management.UsageDeliveryError`: ingest rejected them, or their batch still
+            failed after its retries. Default: a warning on the ``pontive`` logger.
         """
         super().__init__(
             SyncCore(
@@ -187,6 +212,24 @@ class Pontive(Namespaces):
                 )
             )
         )
+        payer = _SyncPayer(self.billing.entitlements, _Customers())
+        self.usage = Usage(self.billing.usage, payer, on_usage_error)
+        self.entitlements = Entitlements(self.billing.entitlements, payer)
+
+    def close(self) -> None:
+        """
+        Sends the usage still queued, as interpreter exit does. The client stays usable; the HTTP client is
+        yours to close, or the SDK's, which closes with the process.
+        """
+        self.usage.flush()
+
+    def __enter__(self) -> Pontive:
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
 
 
 class AsyncPontive(AsyncNamespaces):
@@ -194,7 +237,16 @@ class AsyncPontive(AsyncNamespaces):
     :class:`Pontive` for asyncio: every method is awaited, and a list is
     awaited for its first page or iterated with ``async for``. Pass
     ``http_client`` (an ``httpx.AsyncClient``) to reuse connections.
+
+    Usage is sent by tasks on the running event loop: ``await client.close()``
+    (or ``async with AsyncPontive() as client``) before the loop ends, in a
+    FastAPI lifespan for instance, so nothing is left queued.
     """
+
+    #: As :attr:`Pontive.usage`.
+    usage: AsyncUsage
+    #: As :attr:`Pontive.entitlements`.
+    entitlements: AsyncEntitlements
 
     def __init__(
         self,
@@ -212,6 +264,7 @@ class AsyncPontive(AsyncNamespaces):
         timeout: float = DEFAULT_TIMEOUT,
         http_client: httpx.AsyncClient | None = None,
         env: Mapping[str, str] | None = None,
+        on_usage_error: UsageErrorHandler | None = None,
     ) -> None:
         super().__init__(
             AsyncCore(
@@ -232,3 +285,18 @@ class AsyncPontive(AsyncNamespaces):
                 )
             )
         )
+        payer = _AsyncPayer(self.billing.entitlements, _Customers())
+        self.usage = AsyncUsage(self.billing.usage, payer, on_usage_error)
+        self.entitlements = AsyncEntitlements(self.billing.entitlements, payer)
+
+    async def close(self) -> None:
+        """As :meth:`Pontive.close`; call it before the event loop ends."""
+        await self.usage.flush()
+
+    async def __aenter__(self) -> AsyncPontive:
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        await self.close()

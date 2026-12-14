@@ -116,3 +116,48 @@ _STATUS: dict[int, type[APIError]] = {
 
 class APIConnectionError(PontiveError):
     """A call that got no answer: a network failure or a timeout."""
+
+
+class CustomerUnresolvedError(PontiveError):
+    """
+    ``customer_unresolved``: ``from_token`` found no Customer to bill, so
+    nothing was sent (pontive-spec 33, *SDK*, *Who pays, by token*). The token
+    names no organization (a user in none, a third-party client the instance
+    keeps out of organizations, an agent's or a service account's own token
+    outside one), or its organization has no Customer. Pass ``customer_id`` to
+    ``from_token``, or create the organization's Customer first: the SDK never
+    creates one.
+    """
+
+    #: Always ``customer_unresolved``.
+    code = "customer_unresolved"
+
+    def __init__(self, org_id: str | None) -> None:
+        #: The token's organization, when it named one that has no Customer.
+        self.org_id = org_id
+        super().__init__(
+            f"pontive: customer_unresolved: the organization {org_id} has no Customer; create it or pass customer_id"
+            if org_id
+            else "pontive: customer_unresolved: the token names no organization; pass customer_id"
+        )
+
+
+class UsageDeliveryError(PontiveError):
+    """
+    Tracked usage events that were not stored. Passed to the client's
+    ``on_usage_error`` (else logged), since ``track`` returns before its batch
+    is sent. :attr:`code` is an event's rejection by ingest
+    (``customer_not_found``, ``duplicate_mismatch``, ``timestamp_too_old``, …),
+    the code of a batch refused after its retries (``rate_limit_error``, or
+    ``None`` for no answer at all, the cause chained), or ``usage_queue_full``
+    when the SDK already holds its limit of unsent events. :attr:`events` are
+    the events as built, to store and resend with the same transaction ids.
+    """
+
+    def __init__(self, code: str | None, message: str, events: list[Any]) -> None:
+        #: Why the events were not stored.
+        self.code = code
+        #: The events, as they were (or would have been) sent.
+        self.events = events
+        count = f"{len(events)} usage event{'' if len(events) == 1 else 's'}"
+        super().__init__(f"pontive: {count} not stored: {code + ': ' if code else ''}{message}")

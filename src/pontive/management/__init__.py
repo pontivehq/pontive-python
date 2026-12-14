@@ -5,6 +5,10 @@ The Pontive management API client.
 management API, the authorization host and usage ingestion, generated from
 their OpenAPI documents. Objects are plain dicts, typed in
 :mod:`pontive.management.types`.
+
+``client.usage`` and ``client.entitlements`` are written by hand: usage,
+checks and consumes attributed to a verified token (``from_token``), and
+usage sent in batches.
 """
 
 from ._client import AsyncPontive, Pontive, secret_key_region
@@ -15,23 +19,44 @@ from ._errors import (
     AuthenticationError,
     BadRequestError,
     ConflictError,
+    CustomerUnresolvedError,
     InternalServerError,
     NotFoundError,
     PermissionDeniedError,
     PreconditionFailedError,
     RateLimitError,
     UnprocessableEntityError,
+    UsageDeliveryError,
+)
+from ._usage import (
+    AsyncEntitlements,
+    AsyncTokenEntitlements,
+    AsyncTokenUsage,
+    AsyncUsage,
+    Attribution,
+    Entitlements,
+    TokenEntitlements,
+    TokenUsage,
+    Usage,
+    token_attribution,
 )
 
 __all__ = [
     "APIConnectionError",
     "APIError",
+    "AsyncEntitlements",
     "AsyncPage",
     "AsyncPager",
     "AsyncPontive",
+    "AsyncTokenEntitlements",
+    "AsyncTokenUsage",
+    "AsyncUsage",
+    "Attribution",
     "AuthenticationError",
     "BadRequestError",
     "ConflictError",
+    "CustomerUnresolvedError",
+    "Entitlements",
     "InternalServerError",
     "NotFoundError",
     "PermissionDeniedError",
@@ -40,6 +65,11 @@ __all__ = [
     "RateLimitError",
     "RequestOptions",
     "SyncPage",
+    "TokenEntitlements",
+    "TokenUsage",
     "UnprocessableEntityError",
+    "Usage",
+    "UsageDeliveryError",
     "secret_key_region",
+    "token_attribution",
 ]

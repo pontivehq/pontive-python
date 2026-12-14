@@ -22,6 +22,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
+| Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
 | Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
 
 ## Protect an API
@@ -47,7 +48,10 @@ is a `BearerError` whose `to_response()` is the `401`/`403` with the
 
 `Principal` carries `sub`, `kind` (`user`, `service_account`, `agent`),
 `client_id`, `org_id`, `roles`, `permissions`, `scopes`, `claims` (every claim,
-the claims template's included), `token`, `is_delegated` with `actor`, and
+the claims template's included), `token`, `is_delegated` with `actor`,
+`third_party_client` (a `ThirdPartyClient` with the app's `app_…` `id` and its
+`origin`, `cimd` or `dcr`, when a third-party client such as Claude or Cursor
+holds the token; a call a service account relayed keeps it), and
 `approval_permissions` and `approval_scopes` (see [Agent approvals](#agent-approvals)).
 
 > **A delegated token** (`principal.is_delegated`: an agent acting for a user)
@@ -352,6 +356,87 @@ approves, and returns the delegated token; a denial (`access_denied`) or expiry
 API's action check, not by holding the token. `start`, `poll`,
 `poll_until_decided` and `cancel` are the steps on their own;
 `client_assertion=` replaces the secret for `private_key_jwt`.
+
+## Usage by token
+
+Bill usage to the caller's Customer and record who used it: the member, the
+agent acting for them, the third-party client a user's call came through, or
+the service account that relayed it. `from_token` reads all of it from the
+principal your resource server verified, never from a raw token. Its secret key
+holds the `usage_consume` role.
+
+```python
+import pontive
+
+client = pontive.Pontive()   # PONTIVE_SECRET_KEY, a key with the usage_consume role
+
+principal = rs.verify(request_headers)
+
+usage = client.usage.from_token(principal)
+usage.track(transaction_id=request_id, event_type="llm_completion",
+            properties={"model": "gpt-5", "input_tokens": 1830})
+
+credits = client.entitlements.from_token(principal)
+result = credits.consume("ai_credits", quantity=12, transaction_id=request_id)
+if not result["allowed"]:
+    ...   # result["reason"]; result["warnings"] lists attribution billing dropped
+credits.check("ai_credits")   # the same decision, recording nothing
+
+# An agent's own token outside any organization, or an organization billed through another Customer
+client.usage.from_token(principal, customer_id="cus_…")
+```
+
+**Who used**, by the token:
+
+| Token | `actor` | `on_behalf_of` | `third_party_client_id` | `via` |
+| --- | --- | --- | --- | --- |
+| A user's, from your own app | the user | | | |
+| A user's, from a third-party client | the user | | the client's `app_` id | |
+| An agent's own | the agent, with its `agent_instance` | | | |
+| Delegated to an agent | the agent, with `act.agent_instance` | the user | | |
+| Relayed by a service account | the user | | the client's, when the user's token had one | the service account |
+| A service account's own | the service account | | | |
+
+`usage.attribution` is what is sent. A token outside the table is sent
+unattributed.
+
+**Who pays.** The `customer_id` you pass wins. Otherwise the token's
+organization's Customer, from `GET /v1/entitlements/customer`, cached for five
+minutes (an organization with none for 30 seconds). With neither, `track`,
+`check` and `consume` raise `CustomerUnresolvedError` (`code`
+`customer_unresolved`) and send nothing. The SDK never creates a Customer:
+create it before its usage.
+
+**Batches.** `track` queues the event and returns. A batch is sent when 500
+events are queued, or a second after the first. A 429, a 5xx or no answer is
+retried five times with backoff, honouring `Retry-After`, with the same
+transaction ids, so a retry never counts twice. The `transaction_id` is yours,
+fixed when the usage happened: the SDK never makes one up. Events ingest
+rejects (`customer_not_found`, …), and a batch still failing after its retries,
+go to `Pontive(on_usage_error=...)` as a `UsageDeliveryError` carrying the
+events; without a handler they are logged. `client.usage.flush()` sends what is
+queued now, as `client.close()`, leaving `with Pontive() as client:`, and
+interpreter exit do.
+
+`client.usage.track(transaction_id=..., customer_id="cus_…", event_type=...)`
+sends an unattributed event for a Customer you name; a key with the
+`usage_ingest` role is enough for it.
+
+`consume` decides and records the usage in one step, idempotent on
+`transaction_id`: a retry answers the first decision with `replayed: True`. A
+`429 consume_busy` is retried after its `Retry-After`.
+
+**Async.** `AsyncPontive` is the same, awaited: `await usage.track(...)`,
+`await credits.consume(...)`. Its batches are sent by tasks on the running
+event loop, so close the client before the loop ends, in a FastAPI lifespan for
+instance:
+
+```python
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    await client.close()
+```
 
 ## Manage your instance
 
