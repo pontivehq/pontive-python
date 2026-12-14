@@ -46,6 +46,7 @@ from .resource_server import (
     PrincipalActor,
     PrincipalKind,
     ResourceServer,
+    ThirdPartyClient,
     bearer_token,
 )
 from .server_auth import (
@@ -103,6 +104,7 @@ __all__ = [
     "ServerAuth",
     "Session",
     "SessionUser",
+    "ThirdPartyClient",
     "TokenEndpointError",
     "__version__",
     "bearer_token",

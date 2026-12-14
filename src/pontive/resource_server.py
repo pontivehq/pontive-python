@@ -78,6 +78,20 @@ class PrincipalActor:
 
 
 @dataclass(frozen=True)
+class ThirdPartyClient:
+    """
+    The third-party app a user's token was issued to, from the token's
+    ``third_party_client`` claim (pontive-spec 44 §8, §11): a CIMD or DCR
+    client such as Claude, ChatGPT or Cursor.
+    """
+
+    #: The app's ``app_…`` id. Name the client by it, never by ``client_id``, which is a CIMD client's URL.
+    id: str
+    #: How the client registered: ``cimd`` or ``dcr``.
+    origin: str
+
+
+@dataclass(frozen=True)
 class Principal:
     """
     The verified caller. Check :attr:`is_delegated` before trusting :attr:`sub`.
@@ -117,6 +131,9 @@ class Principal:
     approval_permissions: tuple[str, ...] = ()
     #: The token's scopes whose tools need a person's approval (pontive-spec 51 §10.2).
     approval_scopes: tuple[str, ...] = ()
+    #: The third-party app the token was issued to, when it was one. A token a service account relayed
+    #: through the resource-server exchange keeps the subject token's.
+    third_party_client: ThirdPartyClient | None = None
 
     def has_scopes(self, *scopes: str) -> bool:
         return all(s in self.scopes for s in scopes)
@@ -182,6 +199,16 @@ class MetadataFetch:
     credential: ManagementCredential
     #: The management API's origin in the instance's region, e.g. ``https://api.us.pontive.com``.
     management_url: str
+
+
+def _third_party_client(claim: object) -> ThirdPartyClient | None:
+    """The ``third_party_client`` claim, ``{ id, origin }``; None when the token carries none or no ``id``."""
+    if not isinstance(claim, dict):
+        return None
+    app_id, origin = claim.get("id"), claim.get("origin")
+    if not isinstance(app_id, str) or not app_id:
+        return None
+    return ThirdPartyClient(app_id, origin if isinstance(origin, str) else "")
 
 
 def _quote(value: str) -> str:
@@ -461,6 +488,7 @@ class ResourceServer:
             agent_instance=agent_instance if kind == "agent" and isinstance(agent_instance, str) else None,
             approval_permissions=tuple(string_list(payload.get("approval_permissions"))),
             approval_scopes=tuple(string_list(payload.get("approval_scopes"))),
+            third_party_client=_third_party_client(payload.get("third_party_client")),
         )
 
         self._warn_unknown_scopes(principal.scopes)

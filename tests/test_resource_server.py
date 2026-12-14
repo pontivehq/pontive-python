@@ -16,6 +16,7 @@ from pontive import (
     ClientCredentials,
     MetadataFetch,
     ResourceServer,
+    ThirdPartyClient,
 )
 from pontive._jwt import KeySetCache
 from tests.conftest import Clock
@@ -73,6 +74,23 @@ class TestVerify:
         p = make_rs(issuer).verify_token(issuer.access_token(act={"sub": "sa_api"}))
         assert not p.is_delegated
         assert p.actor is not None and p.actor.kind == "service_account"
+
+    def test_third_party_client(self, issuer: MockIssuer) -> None:
+        rs = make_rs(issuer)
+        claim = {"id": "app_mcp", "origin": "cimd"}
+        cimd = rs.verify_token(
+            issuer.access_token(client_id="https://client.example/meta.json", third_party_client=claim)
+        )
+        assert cimd.third_party_client == ThirdPartyClient("app_mcp", "cimd")
+        assert cimd.client_id == "https://client.example/meta.json"
+        # A call a service account relayed keeps the subject token's, which the exchange copied.
+        relayed = rs.verify_token(issuer.access_token(act={"sub": "sa_api"}, third_party_client=claim))
+        assert relayed.third_party_client == ThirdPartyClient("app_mcp", "cimd")
+        assert rs.verify_token(issuer.access_token()).third_party_client is None
+        for broken in ({"origin": "dcr"}, {"id": ""}, {"id": 5}, "app_mcp", ["app_mcp"]):
+            assert rs.verify_token(issuer.access_token(third_party_client=broken)).third_party_client is None
+        no_origin = rs.verify_token(issuer.access_token(third_party_client={"id": "app_dcr"}))
+        assert no_origin.third_party_client == ThirdPartyClient("app_dcr", "")
 
     @pytest.mark.parametrize("act", [{"sub": "user_2"}, {"sub": 5}, "agt_1"])
     def test_refuses_an_unknown_actor(self, issuer: MockIssuer, act: object) -> None:
