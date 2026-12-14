@@ -6,7 +6,6 @@ async (pontive-spec 33, *SDK*; 53 §5.2, §8).
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import threading
 import time
@@ -101,6 +100,14 @@ SHARED_VECTORS = r"""
       "customer": "org"
     },
     {
+      "name": "a token delegated to an agent names no third-party client, even when it carries the claim",
+      "row": 4,
+      "claims": {"sub": "user_alice", "client_id": "agt_research", "org_id": "org_acme", "third_party_client": {"id": "app_mcpclient", "origin": "cimd"}, "act": {"sub": "agt_research"}},
+      "options": {},
+      "attribution": {"actor": {"type": "agent", "id": "agt_research"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "third_party_client_id": null, "via": null},
+      "customer": "org"
+    },
+    {
       "name": "a call a service account relayed is the user via the service account, through the third-party client the exchange copied",
       "row": 5,
       "claims": {"sub": "user_alice", "client_id": "sa_backend", "org_id": "org_acme", "act": {"sub": "sa_backend"}, "third_party_client": {"id": "app_mcpclient", "origin": "cimd"}},
@@ -142,7 +149,6 @@ SHARED_VECTORS = r"""
     }
   ]
 }
-
 """
 
 VECTORS: list[dict[str, Any]] = json.loads(SHARED_VECTORS)["vectors"]
@@ -282,22 +288,34 @@ async def await_for(condition: Callable[[], bool], seconds: float = 5.0) -> None
 def principal_of(issuer: MockIssuer, claims: dict[str, Any]) -> Principal:
     """
     The principal the resource-server middleware builds from a token carrying ``claims``. The middleware
-    refuses a subject or an actor that is not a user, service account or agent, so a token outside 33's
-    table reaches ``from_token`` only as a principal built some other way: that one is built by hand.
+    refuses a subject or an actor that is not a user, service account or agent as ``invalid_token``, so a
+    token outside 33's table reaches ``from_token`` only as a principal built some other way: those two
+    vectors' principals are built from the claims directly.
     """
     rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
     known = claims["sub"].split("_")[0] in ("user", "agt", "sa")
     act = claims.get("act")
     if known and (act is None or act["sub"].split("_")[0] in ("agt", "sa")):
         return rs.verify_token(issuer.access_token(**claims))
-    with pytest.raises(BearerError):
+    with pytest.raises(BearerError) as refused:
         rs.verify_token(issuer.access_token(**claims))
-    base = rs.verify_token(
-        issuer.access_token(sub="user_base", **{k: v for k, v in claims.items() if k not in ("sub", "act")})
+    assert refused.value.code == "invalid_token"
+    tpc = claims.get("third_party_client")
+    return Principal(
+        sub=claims["sub"],
+        # kind is the middleware's reading of a prefix it does not know; from_token reads the ids' prefixes.
+        kind="user",
+        client_id=claims["client_id"],
+        roles=(),
+        permissions=(),
+        scopes=(),
+        token="",
+        claims=claims,
+        actor=PrincipalActor(act["sub"], "service_account", act.get("agent_instance")) if act else None,
+        org_id=claims.get("org_id"),
+        agent_instance=claims.get("agent_instance"),
+        third_party_client=ThirdPartyClient(tpc["id"], tpc["origin"]) if tpc else None,
     )
-    # kind is the middleware's reading of a prefix it does not know; from_token reads the ids' prefixes.
-    actor = PrincipalActor(act["sub"], "service_account") if act else None
-    return dataclasses.replace(base, sub=claims["sub"], actor=actor, claims=claims)
 
 
 def expected_attribution(vector: dict[str, Any]) -> dict[str, Any]:
@@ -318,7 +336,7 @@ def expected_customer(vector: dict[str, Any]) -> str | None:
 
 
 def test_the_vectors_cover_every_row_of_the_table() -> None:
-    assert len(VECTORS) == 13
+    assert len(VECTORS) == 14
     assert {v["row"] for v in VECTORS} == {1, 2, 3, 4, 5, 6, None}
     assert {v["customer"] for v in VECTORS} == {"org", "option", "unresolved"}
     assert all(set(v["attribution"]) == set(ATTRIBUTION_KEYS) for v in VECTORS)
