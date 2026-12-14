@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.0](https://github.com/pontivehq/pontive-python/compare/v0.12.0...v0.13.0) (2026-12-14)
+
+
+### Features
+
+* the principal reads the third_party_client claim as third_party_client ([25e263a](https://github.com/pontivehq/pontive-python/commit/25e263acbb39997b5ebe4f3d5b09fe35d650b80a))
+* usage.from_token and track, and entitlements.from_token with check and consume, sync and async ([b79f48d](https://github.com/pontivehq/pontive-python/commit/b79f48dad54c6c225ee435bb89b1ca72804e2ddd))
+
 ## [0.12.0](https://github.com/pontivehq/pontive-python/compare/v0.11.0...v0.12.0) (2026-12-14)
 
 
