@@ -378,7 +378,9 @@ usage.track(transaction_id=request_id, event_type="llm_completion",
 
 credits = client.entitlements.from_token(principal)
 result = credits.consume("ai_credits", quantity=12, transaction_id=request_id)
-if not result["allowed"]:
+if (refused := pontive.management.actor_limit_reached(result)) is not None:
+    ...   # an actor limit refused: refused["actor_limit_id"], refused["source"], refused["used"]
+elif not result["allowed"]:
     ...   # result["reason"]; result["warnings"] lists attribution billing dropped
 credits.check("ai_credits")   # the same decision, recording nothing
 
@@ -424,7 +426,21 @@ sends an unattributed event for a Customer you name; a key with the
 
 `consume` decides and records the usage in one step, idempotent on
 `transaction_id`: a retry answers the first decision with `replayed: True`. A
-`429 consume_busy` is retried after its `Retry-After`.
+`429 consume_busy` is retried after its `Retry-After`; one still busy after
+the retries raises `ConsumeBusyError`, whose `retry_after` is in seconds, to
+retry later with the same `transaction_id`.
+
+**Actor limits.** A limit on a member, an agent or third-party clients denies
+with `reason` `actor_limit_reached`, never an exception, and the decision's
+`limit` is then the actor limit that refused: `actor_limit_id`, `source`
+(`plan`, `manual` or `customer`), `target`, `counts`, `measure`, `allowance`
+and `used` before the request. Otherwise `limit` is the metered feature's.
+`pontive.management.actor_limit_reached(result)` and `metered_limit(result)`
+read either off any decision, `client.billing.entitlements.check`'s and the
+end user's `client.me.billing.check_entitlement`'s included. The vendor's
+limits are `client.billing.actor_limits`; an end customer's, with their `me`
+token, `client.me.billing.list_actor_limits`, `set_actor_limit` and
+`delete_actor_limit`.
 
 **Async.** `AsyncPontive` is the same, awaited: `await usage.track(...)`,
 `await credits.consume(...)`. Its batches are sent by tasks on the running
@@ -475,7 +491,12 @@ list is awaited for its first page or walked with `async for`.
   you (`request_options={"idempotency_key": ...}` to choose it).
 - **Errors.** A refusal raises `pontive.management.APIError`, a subclass per
   status (`NotFoundError`, `ConflictError`, `RateLimitError`, …), with `code`,
-  `details` and `request_id`. No answer at all is `APIConnectionError`.
+  `details` and `request_id`. No answer at all is `APIConnectionError`. Actor
+  limits' refusals have their own: `ActorLimitConflictError`,
+  `ActorLimitQuotaReachedError` and `ActorLimitFromPlanError` (409),
+  `ActorLimitNotAllowedError` and `ActorLimitNotEditableError` (403),
+  `ActorLimitTargetInvalidError` and `ActorLimitMeasureUnsupportedError`
+  (422).
 - **Headers.** `request_options={"on_response": callback}` sees each response,
   for a header such as the `ETag` an `if_match=` update needs.
 - **Billing** is typed like the rest: `client.billing.customers.create({"name":

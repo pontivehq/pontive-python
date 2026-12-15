@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import email.utils
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs
@@ -10,9 +12,20 @@ import pytest
 
 from pontive import ClientCredentials, ConfigurationError
 from pontive.management import (
+    ActorLimitConflictError,
+    ActorLimitFromPlanError,
+    ActorLimitMeasureUnsupportedError,
+    ActorLimitNotAllowedError,
+    ActorLimitNotEditableError,
+    ActorLimitQuotaReachedError,
+    ActorLimitTargetInvalidError,
     APIConnectionError,
+    APIError,
     AsyncPontive,
+    ConflictError,
+    ConsumeBusyError,
     NotFoundError,
+    PermissionDeniedError,
     Pontive,
     RateLimitError,
     UnprocessableEntityError,
@@ -182,6 +195,61 @@ def test_errors_carry_the_envelope() -> None:
     nf, _ = client(lambda r, n: reply(404, {"error": {"code": "not_found"}}))
     with pytest.raises(NotFoundError):
         nf.users.get("user_x")
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "kind", "parent"),
+    [
+        ("actor_limit_conflict", 409, ActorLimitConflictError, ConflictError),
+        ("actor_limit_quota_reached", 409, ActorLimitQuotaReachedError, ConflictError),
+        ("actor_limit_from_plan", 409, ActorLimitFromPlanError, ConflictError),
+        ("actor_limit_not_allowed", 403, ActorLimitNotAllowedError, PermissionDeniedError),
+        ("actor_limit_not_editable", 403, ActorLimitNotEditableError, PermissionDeniedError),
+        ("actor_limit_target_invalid", 422, ActorLimitTargetInvalidError, UnprocessableEntityError),
+        ("actor_limit_measure_unsupported", 422, ActorLimitMeasureUnsupportedError, UnprocessableEntityError),
+        ("consume_busy", 429, ConsumeBusyError, RateLimitError),
+    ],
+)
+def test_actor_limit_refusals_are_typed(code: str, status: int, kind: type[APIError], parent: type[APIError]) -> None:
+    """pontive-spec 39, Error Handling: each actor-limit refusal and consume_busy is its own class."""
+    c, _ = client(
+        lambda r, n: reply(status, {"error": {"code": code, "param": "target.actor_id"}}, {"retry-after": "0"})
+    )
+    with pytest.raises(kind) as caught:
+        c.billing.actor_limits.update("alim_1", {"allowance": "10"})
+    assert isinstance(caught.value, parent)
+    assert (caught.value.status, caught.value.code, caught.value.param) == (status, code, "target.actor_id")
+
+
+def test_a_code_keeps_its_class_to_its_documented_status() -> None:
+    c, _ = client(lambda r, n: reply(422, {"error": {"code": "actor_limit_conflict"}}))
+    with pytest.raises(UnprocessableEntityError) as caught:
+        c.billing.actor_limits.create({"customer_id": "cus_1"})
+    assert not isinstance(caught.value, ActorLimitConflictError)
+    odd, _ = client(lambda r, n: reply(409, {"error": {"code": ["not", "a", "string"]}}))
+    with pytest.raises(ConflictError):
+        odd.billing.actor_limits.create({})
+
+
+def test_a_429_left_after_the_retries_names_its_retry_after() -> None:
+    busy, rec = client(lambda r, n: reply(429, {"error": {"code": "consume_busy"}}, {"retry-after": "0"}))
+    with pytest.raises(ConsumeBusyError) as caught:
+        busy.billing.entitlements.consume({"customer_id": "cus_1", "feature": "f", "transaction_id": "tx_1"})
+    assert caught.value.retry_after == 0.0
+    assert len(rec.calls) == 3
+    assert len({r.content for r in rec.calls}) == 1
+
+    date = email.utils.formatdate(time.time() + 30, usegmt=True)
+    limited, _ = client(lambda r, n: reply(429, {"error": {"code": "rate_limited"}}, {"retry-after": date}))
+    with pytest.raises(RateLimitError) as late:
+        limited.users.get("user_1", request_options={"max_retries": 0})
+    assert not isinstance(late.value, ConsumeBusyError)
+    assert late.value.retry_after is not None and 25 < late.value.retry_after <= 30
+
+    bare, _ = client(lambda r, n: reply(429, {"error": {"code": "rate_limited"}}))
+    with pytest.raises(RateLimitError) as none:
+        bare.users.get("user_1", request_options={"max_retries": 0})
+    assert none.value.retry_after is None
 
 
 def test_a_network_failure_is_a_connection_error() -> None:

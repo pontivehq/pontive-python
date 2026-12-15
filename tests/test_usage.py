@@ -21,11 +21,15 @@ import pytest
 from pontive import BearerError, Principal, PrincipalActor, ResourceServer, ThirdPartyClient
 from pontive.management import (
     AsyncPontive,
+    ConsumeBusyError,
     CustomerUnresolvedError,
     PermissionDeniedError,
     Pontive,
+    RateLimitError,
     UsageDeliveryError,
     _usage,
+    actor_limit_reached,
+    metered_limit,
 )
 from tests.conftest import Clock
 from tests.issuer import ISSUER, RESOURCE, MockIssuer
@@ -769,6 +773,114 @@ def test_check_answers_its_warnings(issuer: MockIssuer, api: FakePontive) -> Non
     }
 
 
+def test_consume_busy_after_the_retries_is_consume_busy_error(issuer: MockIssuer, api: FakePontive) -> None:
+    api.consume = lambda r, n: reply(
+        429, {"error": {"type": "rate_limit_error", "code": "consume_busy"}}, {"retry-after": "3"}
+    )
+    client = api.sync_client()
+    principal = principal_of(issuer, {"sub": "user_alice", "org_id": "org_acme"})
+    with pytest.raises(ConsumeBusyError) as busy:
+        client.entitlements.from_token(principal).consume("ai_credits", transaction_id="req_1")
+    assert isinstance(busy.value, RateLimitError)
+    assert (busy.value.status, busy.value.code, busy.value.retry_after) == (429, "consume_busy", 3.0)
+    attempts = api.to("/v1/entitlements/consume")
+    assert len(attempts) == 3
+    assert len({a.content for a in attempts}) == 1
+    assert api.sleeps == [3.0, 3.0]
+
+
+# pontive-spec 39, Actor limits, Decision: on actor_limit_reached a decision's limit is the actor limit
+# that refused, the first in the order plan, manual, customer, never the feature's.
+REFUSED = {
+    "actor_limit_id": "alim_01",
+    "source": "customer",
+    "target": {"type": "actor", "actor_type": "agent", "actor_id": "agt_research", "per": None},
+    "counts": None,
+    "measure": {"feature": "ai_credits", "pricing_unit": None},
+    "allowance": "100",
+    "used": "96",
+}
+METERED = {
+    "allowance": "1000",
+    "used": "12",
+    "remaining": "988",
+    "limit": "hard",
+    "overage": "block",
+    "meter_id": "mtr_1",
+    "period_start": "2026-12-01T00:00:00Z",
+    "period_end": "2027-01-01T00:00:00Z",
+}
+
+
+def denial(obj: str) -> dict[str, Any]:
+    return {
+        "object": obj,
+        "allowed": False,
+        "value": "1000",
+        "reason": "actor_limit_reached",
+        "limit": REFUSED,
+        "warnings": [],
+    }
+
+
+def test_an_actor_limits_denial_names_the_limit_that_refused(issuer: MockIssuer, api: FakePontive) -> None:
+    api.check = lambda r, n: reply(200, denial("entitlement_check"))
+    api.consume = lambda r, n: reply(200, {**denial("entitlement_consumption"), "event_id": None, "replayed": False})
+    client = api.sync_client()
+    delegated = principal_of(issuer, {"sub": "user_alice", "org_id": "org_acme", "act": {"sub": "agt_research"}})
+    credits = client.entitlements.from_token(delegated)
+    for result in (
+        credits.check("ai_credits", quantity=5),
+        credits.consume("ai_credits", quantity=5, transaction_id="req_1"),
+    ):
+        assert result["allowed"] is False
+        assert result.get("reason") == "actor_limit_reached"
+        refused = actor_limit_reached(result)
+        assert refused is not None
+        assert (refused["actor_limit_id"], refused["source"], refused["used"]) == ("alim_01", "customer", "96")
+        assert refused["target"]["actor_id"] == "agt_research"
+        assert metered_limit(result) is None
+
+
+def test_any_other_answers_limit_is_the_metered_features(issuer: MockIssuer, api: FakePontive) -> None:
+    answers: Iterator[dict[str, Any]] = iter(
+        [
+            {"allowed": True, "value": "1000", "reason": None, "limit": METERED},
+            {
+                "allowed": False,
+                "value": "1000",
+                "reason": "allowance_exhausted",
+                "limit": {**METERED, "remaining": "0"},
+            },
+            {"allowed": True, "value": True, "reason": None, "limit": None},
+        ]
+    )
+    api.check = lambda r, n: reply(200, {"object": "entitlement_check", "warnings": [], **next(answers)})
+    client = api.sync_client()
+    credits = client.entitlements.from_token(principal_of(issuer, {"sub": "user_alice", "org_id": "org_acme"}))
+    allowed, exhausted, flag = (credits.check(f) for f in ("ai_credits", "ai_credits", "sso"))
+    assert metered_limit(allowed) == METERED
+    assert actor_limit_reached(allowed) is None
+    limit = metered_limit(exhausted)
+    assert limit is not None and limit["remaining"] == "0"
+    assert actor_limit_reached(exhausted) is None
+    assert (metered_limit(flag), actor_limit_reached(flag)) == (None, None)
+
+
+def test_the_generated_check_and_consume_read_alike(api: FakePontive) -> None:
+    api.check = lambda r, n: reply(200, denial("entitlement_check"))
+    api.consume = lambda r, n: reply(200, {**denial("entitlement_consumption"), "event_id": None, "replayed": False})
+    client = api.sync_client()
+    checked = client.billing.entitlements.check(
+        {"customer_id": "cus_1", "feature": "ai_credits", "actor": {"type": "agent", "id": "agt_research"}}
+    )
+    consumed = client.billing.entitlements.consume(
+        {"customer_id": "cus_1", "feature": "ai_credits", "transaction_id": "t"}
+    )
+    assert actor_limit_reached(checked) == REFUSED
+    assert actor_limit_reached(consumed) == REFUSED
+
+
 def test_quantities_are_decimal_strings() -> None:
     assert _usage._decimal(12) == "12"
     assert _usage._decimal(1e20) == "100000000000000000000"
@@ -851,6 +963,29 @@ async def test_async_consume_busy_is_retried(issuer: MockIssuer, api: FakePontiv
     assert len(attempts) == 2
     assert attempts[0].content == attempts[1].content
     assert api.sleeps == [1.0]
+
+
+async def test_async_consume_busy_after_the_retries_is_consume_busy_error(issuer: MockIssuer, api: FakePontive) -> None:
+    api.consume = lambda r, n: reply(429, {"error": {"code": "consume_busy"}}, {"retry-after": "1"})
+    client = api.async_client()
+    principal = principal_of(issuer, {"sub": "user_alice", "org_id": "org_acme"})
+    with pytest.raises(ConsumeBusyError) as busy:
+        await client.entitlements.from_token(principal).consume("ai_credits", transaction_id="req_1")
+    assert busy.value.retry_after == 1.0
+    assert len(api.to("/v1/entitlements/consume")) == 3
+
+
+async def test_async_an_actor_limits_denial_names_the_limit_that_refused(issuer: MockIssuer, api: FakePontive) -> None:
+    api.check = lambda r, n: reply(200, denial("entitlement_check"))
+    api.consume = lambda r, n: reply(200, {**denial("entitlement_consumption"), "event_id": None, "replayed": False})
+    client = api.async_client()
+    agent = principal_of(issuer, {"sub": "agt_research", "org_id": "org_acme"})
+    credits = client.entitlements.from_token(agent)
+    checked = await credits.check("ai_credits")
+    consumed = await credits.consume("ai_credits", transaction_id="req_1")
+    assert actor_limit_reached(checked) == REFUSED
+    assert actor_limit_reached(consumed) == REFUSED
+    assert metered_limit(consumed) is None
 
 
 def test_async_events_left_when_the_loop_ends_are_sent_at_exit(api: FakePontive, slow_timer: None) -> None:

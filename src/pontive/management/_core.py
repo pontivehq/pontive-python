@@ -10,7 +10,6 @@ idempotency and errors cannot drift apart between the two.
 from __future__ import annotations
 
 import asyncio
-import email.utils
 import json
 import random
 import time
@@ -24,7 +23,7 @@ import httpx
 from .._http import USER_AGENT, HttpClients
 from .._management import ManagementTokenSource
 from ..errors import ConfigurationError
-from ._errors import APIConnectionError, APIError
+from ._errors import APIConnectionError, APIError, retry_after_seconds
 
 T = TypeVar("T")
 Item = TypeVar("Item")
@@ -119,17 +118,9 @@ def _retryable(status: int, repeatable: bool) -> bool:
 
 def backoff(attempt: int, headers: httpx.Headers | None = None) -> float:
     """Honours Retry-After (seconds or an HTTP date, at most a minute), else 0.5s doubling, at most 8s, with jitter."""
-    ra = headers.get("retry-after", "").strip() if headers is not None else ""
-    if ra:
-        try:
-            return min(max(float(ra), 0.0), MAX_RETRY_WAIT)
-        except ValueError:
-            pass
-        try:
-            at: float = email.utils.parsedate_to_datetime(ra).timestamp()
-            return float(min(max(at - time.time(), 0.0), MAX_RETRY_WAIT))
-        except (TypeError, ValueError):
-            pass
+    secs = retry_after_seconds(headers)
+    if secs is not None:
+        return min(secs, MAX_RETRY_WAIT)
     base: float = min(0.5 * 2.0**attempt, 8.0)
     return base * (0.75 + random.random() * 0.5)  # noqa: S311 - jitter, not a secret
 

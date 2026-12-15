@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import email.utils
+import math
+import time
 from typing import Any
 
 import httpx
@@ -63,8 +66,12 @@ class APIError(PontiveError):
         except ValueError:
             body = res.text
         kind = _STATUS.get(res.status_code, InternalServerError if res.status_code >= 500 else APIError)
-        if res.status_code == 409 and isinstance(body, dict) and isinstance(body.get("error"), dict):
-            kind = _CONFLICT_CODE.get(body["error"].get("code"), kind)
+        env = body.get("error") if isinstance(body, dict) else None
+        code = env.get("code") if isinstance(env, dict) else None
+        # A code takes its own class only with the status it is documented at.
+        by_code = _CODE.get(code) if isinstance(code, str) else None
+        if by_code is not None and by_code[0] == res.status_code:
+            kind = by_code[1]
         return kind(res.status_code, res.headers, body)
 
 
@@ -118,9 +125,89 @@ class UnprocessableEntityError(APIError):
 class RateLimitError(APIError):
     """429: retried automatically first; this is what is left after the retries."""
 
+    def __init__(self, status: int, headers: httpx.Headers, body: Any) -> None:
+        super().__init__(status, headers, body)
+        #: The seconds the API asked to wait before trying again, from its
+        #: ``Retry-After`` header (an HTTP date counted from now); ``None``
+        #: when it named none.
+        self.retry_after = retry_after_seconds(headers)
+
 
 class InternalServerError(APIError):
     """5xx."""
+
+
+# --- actor limits (pontive-spec 39, Error Handling) --------------------------------
+
+
+class ActorLimitConflictError(ConflictError):
+    """
+    409 ``actor_limit_conflict``: the Customer already has an actor limit in
+    this source for the same target, ``counts`` and measure. Change that one
+    instead.
+    """
+
+
+class ActorLimitQuotaReachedError(ConflictError):
+    """
+    409 ``actor_limit_quota_reached``: the limit would pass a cap: the
+    Customer's 100 in its source, the instance's ``limits.actor_limits``, a
+    package's 20 or billing settings' 20 defaults.
+    """
+
+
+class ActorLimitFromPlanError(ConflictError):
+    """
+    409 ``actor_limit_from_plan``: an update or delete through
+    ``billing.actor_limits`` of a ``plan`` limit, a default included. A plan
+    limit changes by a contract edit (``set_actor_limit``,
+    ``unset_actor_limit``) or in billing settings' ``default_actor_limits``.
+    """
+
+
+class ActorLimitNotAllowedError(PermissionDeniedError):
+    """
+    403 ``actor_limit_not_allowed``: an end customer set a customer-layer limit
+    while the package's ``self_service.actor_limits`` is off. A delete is still
+    allowed, and the limits already set stay in force.
+    """
+
+
+class ActorLimitNotEditableError(PermissionDeniedError):
+    """
+    403 ``actor_limit_not_editable``: an end customer changed a ``plan`` or
+    ``manual`` limit, or the client updated a ``customer`` one. Only the source
+    that set a limit changes it.
+    """
+
+
+class ActorLimitTargetInvalidError(UnprocessableEntityError):
+    """
+    422 ``actor_limit_target_invalid``: a target the limit's source does not
+    take: a named one in a package or a default; in the customer layer one that
+    is not the Customer's own member, agent or service account, a named
+    ``secret_key`` or ``external`` one, or ``each`` with ``service_account``; or
+    ``counts`` on a target that is not a person. :attr:`param` and
+    :attr:`details` name the field.
+    """
+
+
+class ActorLimitMeasureUnsupportedError(UnprocessableEntityError):
+    """
+    422 ``actor_limit_measure_unsupported``: a ``feature`` measure on a feature
+    that is not consumable, or a ``pricing_unit`` measure over a product priced
+    in the unit by a graduated, volume or package rate, or on a ``max``,
+    ``latest`` or ``unique_count`` meter.
+    """
+
+
+class ConsumeBusyError(RateLimitError):
+    """
+    429 ``consume_busy``: a consume could not take its lock in time. The client
+    already retried it after each ``Retry-After`` with the same transaction id;
+    this is what is left after the retries. Try again later with the same
+    transaction id, which never consumes twice; :attr:`retry_after` says when.
+    """
 
 
 _STATUS: dict[int, type[APIError]] = {
@@ -135,12 +222,43 @@ _STATUS: dict[int, type[APIError]] = {
 }
 
 
-#: A 409's own class by its code: the refusals of a project's upgrade to b2b.
-_CONFLICT_CODE: dict[Any, type[APIError]] = {
-    "preview_stale": PreviewStaleError,
-    "organization_limit_exceeded": OrganizationLimitExceededError,
-    "tenancy_mode_b2b": TenancyModeB2BError,
+#: A code's own class, and the status it comes with.
+_CODE: dict[str, tuple[int, type[APIError]]] = {
+    # A project's upgrade to b2b.
+    "preview_stale": (409, PreviewStaleError),
+    "organization_limit_exceeded": (409, OrganizationLimitExceededError),
+    "tenancy_mode_b2b": (409, TenancyModeB2BError),
+    # Actor limits and consume.
+    "actor_limit_conflict": (409, ActorLimitConflictError),
+    "actor_limit_quota_reached": (409, ActorLimitQuotaReachedError),
+    "actor_limit_from_plan": (409, ActorLimitFromPlanError),
+    "actor_limit_not_allowed": (403, ActorLimitNotAllowedError),
+    "actor_limit_not_editable": (403, ActorLimitNotEditableError),
+    "actor_limit_target_invalid": (422, ActorLimitTargetInvalidError),
+    "actor_limit_measure_unsupported": (422, ActorLimitMeasureUnsupportedError),
+    "consume_busy": (429, ConsumeBusyError),
 }
+
+
+def retry_after_seconds(headers: httpx.Headers | None) -> float | None:
+    """
+    ``Retry-After`` in seconds: a number of seconds, or an HTTP date counted
+    from now; ``None`` when absent or unreadable.
+    """
+    ra = headers.get("retry-after", "").strip() if headers is not None else ""
+    if not ra:
+        return None
+    try:
+        secs = float(ra)
+    except ValueError:
+        pass
+    else:
+        return secs if math.isfinite(secs) and secs >= 0 else None
+    try:
+        at = email.utils.parsedate_to_datetime(ra).timestamp()
+    except (TypeError, ValueError):
+        return None
+    return max(at - time.time(), 0.0)
 
 
 class APIConnectionError(PontiveError):

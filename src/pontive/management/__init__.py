@@ -8,17 +8,27 @@ their OpenAPI documents. Objects are plain dicts, typed in
 
 ``client.usage`` and ``client.entitlements`` are written by hand: usage,
 checks and consumes attributed to a verified token (``from_token``), and
-usage sent in batches.
+usage sent in batches. :func:`actor_limit_reached` reads the actor limit that
+refused off any check or consume, and :func:`metered_limit` a metered
+feature's limit.
 """
 
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
 from ._errors import (
+    ActorLimitConflictError,
+    ActorLimitFromPlanError,
+    ActorLimitMeasureUnsupportedError,
+    ActorLimitNotAllowedError,
+    ActorLimitNotEditableError,
+    ActorLimitQuotaReachedError,
+    ActorLimitTargetInvalidError,
     APIConnectionError,
     APIError,
     AuthenticationError,
     BadRequestError,
     ConflictError,
+    ConsumeBusyError,
     CustomerUnresolvedError,
     InternalServerError,
     NotFoundError,
@@ -37,16 +47,26 @@ from ._usage import (
     AsyncTokenUsage,
     AsyncUsage,
     Attribution,
+    EntitlementDenialReason,
     Entitlements,
     TokenEntitlements,
     TokenUsage,
     Usage,
+    actor_limit_reached,
+    metered_limit,
     token_attribution,
 )
 
 __all__ = [
     "APIConnectionError",
     "APIError",
+    "ActorLimitConflictError",
+    "ActorLimitFromPlanError",
+    "ActorLimitMeasureUnsupportedError",
+    "ActorLimitNotAllowedError",
+    "ActorLimitNotEditableError",
+    "ActorLimitQuotaReachedError",
+    "ActorLimitTargetInvalidError",
     "AsyncEntitlements",
     "AsyncPage",
     "AsyncPager",
@@ -58,7 +78,9 @@ __all__ = [
     "AuthenticationError",
     "BadRequestError",
     "ConflictError",
+    "ConsumeBusyError",
     "CustomerUnresolvedError",
+    "EntitlementDenialReason",
     "Entitlements",
     "InternalServerError",
     "NotFoundError",
@@ -76,6 +98,8 @@ __all__ = [
     "UnprocessableEntityError",
     "Usage",
     "UsageDeliveryError",
+    "actor_limit_reached",
+    "metered_limit",
     "secret_key_region",
     "token_attribution",
 ]

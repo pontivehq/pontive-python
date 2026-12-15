@@ -22,7 +22,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from .. import _util
 from ..resource_server import Principal
@@ -38,12 +38,14 @@ if TYPE_CHECKING:
     )
     from ._generated.types import (
         ActorInput,
+        ActorLimitReached,
         ActorRefInput,
         CheckEntitlementRequest,
         CheckEntitlementResponse,
         ConsumeEntitlementRequest,
         ConsumeEntitlementResponse,
         IngestResult,
+        MeteredEntitlement,
         SentUsageEventInput,
     )
 
@@ -786,6 +788,52 @@ def _need_transaction_id(transaction_id: str) -> None:
         raise ValueError("pontive: consume needs the usage's transaction_id: a retry with it consumes once")
 
 
+# --- decisions ------------------------------------------------------------------------
+
+#: Why a check or consume was denied (pontive-spec 39, *Check, list, consume*).
+EntitlementDenialReason = Literal[
+    "not_entitled",
+    "allowance_exhausted",
+    "balance_exhausted",
+    "access_restricted",
+    "budget_reached",
+    "actor_limit_reached",
+]
+
+
+def actor_limit_reached(decision: Mapping[str, object]) -> ActorLimitReached | None:
+    """
+    The actor limit that refused a check or consume, on ``reason``
+    ``actor_limit_reached``: the first in the order plan, manual, customer, as
+    ``{actor_limit_id, source, target, counts, measure, allowance, used}``,
+    ``used`` being its target's usage before the request. ``None`` for any
+    other answer. It reads any decision: ``from_token``'s,
+    ``billing.entitlements``' ``check`` and ``consume``, and the end user's
+    ``me.billing.check_entitlement``::
+
+        result = credits.consume("ai_credits", quantity=12, transaction_id=request_id)
+        if (refused := pontive.management.actor_limit_reached(result)) is not None:
+            ...  # refused["actor_limit_id"], refused["source"], refused["used"]
+    """
+    limit = decision.get("limit")
+    if decision.get("reason") == "actor_limit_reached" and isinstance(limit, dict):
+        return cast("ActorLimitReached", limit)
+    return None
+
+
+def metered_limit(decision: Mapping[str, object]) -> MeteredEntitlement | None:
+    """
+    A metered feature's limit as a check or consume read it: allowance, used,
+    remaining and the period. ``None`` for a boolean or numeric feature, and on
+    an actor limit's denial, whose ``limit`` is the actor limit
+    (:func:`actor_limit_reached`).
+    """
+    limit = decision.get("limit")
+    if decision.get("reason") != "actor_limit_reached" and isinstance(limit, dict):
+        return cast("MeteredEntitlement", limit)
+    return None
+
+
 class Entitlements:
     """
     ``client.entitlements``: checks and consumes for a verified token
@@ -834,8 +882,10 @@ class TokenEntitlements(_FromToken):
     ) -> CheckEntitlementResponse:
         """
         Whether the Customer may use ``quantity`` (default 1) of ``feature``,
-        recording nothing. A denial is ``allowed: False`` with a ``reason``;
-        ``warnings`` lists attribution billing dropped (``invalid_actor``).
+        recording nothing. A denial is ``allowed: False`` with a ``reason``,
+        never an exception; on ``actor_limit_reached`` its ``limit`` is the
+        actor limit that refused (:func:`actor_limit_reached`). ``warnings``
+        lists attribution billing dropped (``invalid_actor``).
         """
         body = _check_body(self.resolve_customer(), feature, quantity, self.attribution)
         return self._entitlements._api.check(body, request_options=request_options)
@@ -855,7 +905,8 @@ class TokenEntitlements(_FromToken):
         event, in one step. Idempotent on ``transaction_id``: a retry answers
         the first decision with ``replayed: True``. ``warnings`` lists
         attribution dropped and the event's schema warnings. A ``429
-        consume_busy`` is retried after its ``Retry-After``.
+        consume_busy`` is retried after its ``Retry-After``; one still busy
+        after the retries raises :class:`ConsumeBusyError`.
         """
         _need_transaction_id(transaction_id)
         body = _consume_body(
