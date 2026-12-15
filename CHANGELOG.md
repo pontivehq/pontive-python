@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/pontivehq/pontive-python/compare/v0.15.0...v0.16.0) (2026-12-15)
+
+
+### Features
+
+* actor limits and the Last used badge setting, regenerated from management-api 451cd2b ([2f215f9](https://github.com/pontivehq/pontive-python/commit/2f215f990fbc321ec56b03f18c5d07dee87d9c4a))
+
 ## [0.15.0](https://github.com/pontivehq/pontive-python/compare/v0.14.0...v0.15.0) (2026-12-15)
 
 
