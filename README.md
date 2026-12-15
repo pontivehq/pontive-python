@@ -485,6 +485,10 @@ list is awaited for its first page or walked with `async for`.
   `client.authn.password_policy.update`. Bodies are dicts, results are dicts, both
   typed with the TypedDicts in `pontive.management.types`. Query and header
   parameters are keyword arguments.
+- **Null.** A field the API may answer null, or lets you set to null, is typed
+  `T | None`. In a request body, a key left out keeps what the API has and
+  `None` sends null, which clears it: `client.agents.update(agent_id,
+  {"jwks_uri": None})`.
 - **Retries.** A 429, a 5xx or a network failure is retried twice with backoff,
   honouring `Retry-After`, when the call is safe to repeat: any method but
   `POST`, or a `POST` that takes an idempotency key, which the client sets for

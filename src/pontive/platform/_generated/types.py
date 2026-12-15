@@ -295,7 +295,7 @@ class CreateProjectRequest(TypedDict, total=False):
 
 
 class CreateSecretKeyRequest(TypedDict, total=False):
-    description: str
+    description: str | None
     """What the key is for (0–500 characters); null or absent for none"""
     expires_at: str
     """When the key stops working; null for never. Must be in the future."""
@@ -1075,7 +1075,7 @@ class ProjectUpgradeCharges(TypedDict, total=False):
     invoice. Billing's preview at the contract's prices; zero where the contract carries no uplift.
     Billing prorates by the second, so the upgrade's token leaves it out.
     """
-    b2b_project_prorated_until: str
+    b2b_project_prorated_until: str | None
     """
     The end of the current billing period, where b2b_project_prorated stops; null where nothing is
     prorated: no uplift on the contract, or a trial.
@@ -1198,7 +1198,7 @@ class SecretKey(TypedDict, total=False):
 class SecretKeyCreator(TypedDict, total=False):
     """Who created it"""
     email: str
-    id: str
+    id: str | None
     name: str
 
 
@@ -1314,7 +1314,7 @@ class UpdateProjectRequest(TypedDict, total=False):
 
 
 class UpdateSecretKeyRequest(TypedDict, total=False):
-    description: str
+    description: str | None
     """A new description; null clears it, and leaving it out keeps it"""
     name: str
     """A new name (1–100 characters)"""

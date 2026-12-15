@@ -838,7 +838,9 @@ def test_an_actor_limits_denial_names_the_limit_that_refused(issuer: MockIssuer,
         refused = actor_limit_reached(result)
         assert refused is not None
         assert (refused["actor_limit_id"], refused["source"], refused["used"]) == ("alim_01", "customer", "96")
-        assert refused["target"]["actor_id"] == "agt_research"
+        target = refused["target"]
+        assert target is not None
+        assert target["actor_id"] == "agt_research"
         assert metered_limit(result) is None
 
 
