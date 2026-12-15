@@ -18,6 +18,7 @@ from pontive.management import (
     UnprocessableEntityError,
     secret_key_region,
 )
+from pontive.management import types as t
 
 KEY = "pontive_sk_sandbox_eu_abcdefghijklmnopqrstuvwxyz012345"
 API = "https://api.test.example"
@@ -211,6 +212,24 @@ def test_on_response_reads_the_etag_and_files_are_bytes() -> None:
 def test_no_content_is_none() -> None:
     c, _ = client(lambda r, n: httpx.Response(204))
     c.users.delete("user_1")
+
+
+def test_entitlements_are_checked_for_an_organization_with_no_context_organization() -> None:
+    # There is no user billing subject: a subject is an organization or an
+    # external id, resolved to its own Customer, with no context organization
+    # to act in (pontive-spec 54-personal-organizations.md, D10).
+    c, rec = client(lambda r, n: reply(200, {"object": "entitlement_check", "allowed": True}))
+    c.billing.entitlements.check({"subject": {"type": "organization", "id": "org_1"}, "feature": "sso"})
+    assert str(rec.calls[0].url) == "https://authz.test.example/v1/entitlements/check"
+    assert json.loads(rec.calls[0].content) == {"subject": {"type": "organization", "id": "org_1"}, "feature": "sso"}
+    c.billing.entitlements.get(subject_type="organization", subject_id="org_1")
+    assert parse_qs(rec.calls[1].url.query.decode()) == {"subject_type": ["organization"], "subject_id": ["org_1"]}
+
+    assert "context_organization_id" not in t.CheckEntitlementRequest.__annotations__
+    assert "context_organization_id" not in t.EntitlementSet.__annotations__
+    get: Any = c.billing.entitlements.get
+    with pytest.raises(TypeError, match="context_organization_id"):
+        get(subject_type="organization", subject_id="org_1", context_organization_id="org_1")
 
 
 def page_handler(r: httpx.Request, n: int) -> httpx.Response:
