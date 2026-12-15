@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.0](https://github.com/pontivehq/pontive-python/compare/v0.14.0...v0.15.0) (2026-12-15)
+
+
+### Features
+
+* **platform:** preview and upgrade a project to b2b, with typed refusals ([06ae8ae](https://github.com/pontivehq/pontive-python/commit/06ae8ae49eb4583b2e18cea7542457384f40570e))
+
+
+### Bug Fixes
+
+* **platform:** create_secret_key takes the usage_ingest and usage_consume roles ([20d46ef](https://github.com/pontivehq/pontive-python/commit/20d46efef3a3188f30e7037e47304f0c411b7d77))
+
 ## [0.14.0](https://github.com/pontivehq/pontive-python/compare/v0.13.0...v0.14.0) (2026-12-15)
 
 
