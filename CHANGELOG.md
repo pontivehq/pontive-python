@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.1](https://github.com/pontivehq/pontive-python/compare/v0.17.0...v0.17.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* a field the API may answer null, or lets you set to null, is typed T | None, regenerated from pontive-sdk-gen 95734e7 ([995ce48](https://github.com/pontivehq/pontive-python/commit/995ce4851a631f8b6aa91eaa885949996f989840))
+* a request field is typed T | None only where null clears it, regenerated from pontive-sdk-gen f82447b ([8392f3f](https://github.com/pontivehq/pontive-python/commit/8392f3f3a6788ffbb17357a8ad65eb9336980112))
+
 ## [0.17.0](https://github.com/pontivehq/pontive-python/compare/v0.16.0...v0.17.0) (2026-12-15)
 
 
