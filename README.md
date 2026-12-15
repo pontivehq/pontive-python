@@ -503,6 +503,27 @@ client = pontive.Pontive(secret_key=key["value"])  # that instance's management 
 
 `platform_url=` / `PONTIVE_PLATFORM_URL` points it at another installation.
 
+**Upgrading a project to b2b.** A `b2c` project is upgraded to `b2b` once,
+never back, by a workspace owner or admin. `preview_upgrade` returns the new
+charges in figures and a token valid 15 minutes; show them, then `upgrade` with
+that token. Each refusal is a `ConflictError` of its own class:
+
+```python
+from pontive.platform import OrganizationLimitExceededError, PreviewStaleError, TenancyModeB2BError
+
+preview = platform.projects.preview_upgrade("proj_…")
+# preview["charges"]: b2b_project a month, b2b_project_prorated for the rest of
+# the billing period to b2b_project_prorated_until, b2b_project_recurring after.
+try:
+    project = platform.projects.upgrade("proj_…", {"token": preview["token"]})
+except PreviewStaleError:
+    ...  # the figures moved or the token expired: preview again
+except OrganizationLimitExceededError:
+    ...  # an instance is over the plan's organization cap: change plan first
+except TenancyModeB2BError:
+    ...  # already b2b
+```
+
 ## Environment
 
 The variables every Pontive SDK reads, so docs read the same in every language.

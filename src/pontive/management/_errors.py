@@ -63,6 +63,8 @@ class APIError(PontiveError):
         except ValueError:
             body = res.text
         kind = _STATUS.get(res.status_code, InternalServerError if res.status_code >= 500 else APIError)
+        if res.status_code == 409 and isinstance(body, dict) and isinstance(body.get("error"), dict):
+            kind = _CONFLICT_CODE.get(body["error"].get("code"), kind)
         return kind(res.status_code, res.headers, body)
 
 
@@ -84,6 +86,25 @@ class NotFoundError(APIError):
 
 class ConflictError(APIError):
     """409."""
+
+
+class PreviewStaleError(ConflictError):
+    """
+    409 ``preview_stale``: a project's upgrade to b2b was sent with a token that is missing,
+    expired or not the current preview's, or whose figures no longer hold. Call
+    ``projects.preview_upgrade`` again, show its figures, and upgrade with its token.
+    """
+
+
+class OrganizationLimitExceededError(ConflictError):
+    """
+    409 ``organization_limit_exceeded``: an instance of the project holds more organizations than
+    the workspace's plan allows, which refuses its upgrade to b2b. Change the plan first.
+    """
+
+
+class TenancyModeB2BError(ConflictError):
+    """409 ``tenancy_mode_b2b``: the project is already b2b. A project is upgraded once, and never back."""
 
 
 class PreconditionFailedError(APIError):
@@ -111,6 +132,14 @@ _STATUS: dict[int, type[APIError]] = {
     412: PreconditionFailedError,
     422: UnprocessableEntityError,
     429: RateLimitError,
+}
+
+
+#: A 409's own class by its code: the refusals of a project's upgrade to b2b.
+_CONFLICT_CODE: dict[Any, type[APIError]] = {
+    "preview_stale": PreviewStaleError,
+    "organization_limit_exceeded": OrganizationLimitExceededError,
+    "tenancy_mode_b2b": TenancyModeB2BError,
 }
 
 
