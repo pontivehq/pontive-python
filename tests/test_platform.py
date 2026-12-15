@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -44,6 +45,19 @@ def test_a_personal_access_token_and_another_installation_from_the_environment()
     assert rec.calls[0].url.path == "/v1/instances"
     assert rec.calls[0].url.params["project_id"] == "proj_1"
     assert rec.calls[0].headers["authorization"] == "Bearer pontive_pat_xyz"
+
+
+def test_a_usage_consume_key_for_a_resource_servers_from_token() -> None:
+    rec = Recorder(
+        status=201,
+        body={"object": "secret_key", "id": "key_2", "role": "usage_consume", "value": "pontive_sk_sandbox_us_y"},
+    )
+    platform = Platform(
+        workspace_key="pontive_wsk_abc", env={}, http_client=httpx.Client(transport=httpx.MockTransport(rec))
+    )
+    key = platform.instances.create_secret_key("ins_1", {"name": "api-server", "role": "usage_consume"})
+    assert key["role"] == "usage_consume"
+    assert json.loads(rec.calls[0].content) == {"name": "api-server", "role": "usage_consume"}
 
 
 def test_an_instance_secret_key_and_a_refusal() -> None:
