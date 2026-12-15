@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/pontivehq/pontive-python/compare/v0.13.0...v0.14.0) (2026-12-15)
+
+
+### Features
+
+* no user billing subject, regenerated from management-api 313f29e ([00fad44](https://github.com/pontivehq/pontive-python/commit/00fad44e3a61eedb3b88ffafafee329f769e9952))
+
 ## [0.13.0](https://github.com/pontivehq/pontive-python/compare/v0.12.0...v0.13.0) (2026-12-14)
 
 
