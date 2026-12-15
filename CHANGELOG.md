@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0](https://github.com/pontivehq/pontive-python/compare/v0.16.0...v0.17.0) (2026-12-15)
+
+
+### Features
+
+* actor limits' refusals as typed errors, and actor_limit_reached reads the limit that refused off a check or consume ([06b6476](https://github.com/pontivehq/pontive-python/commit/06b64765455959f882580a1871ae659861ceb613))
+
+
+### Documentation
+
+* the billing namespace says what it holds, regenerated from pontive-sdk-gen 9f96e34 ([2aaf527](https://github.com/pontivehq/pontive-python/commit/2aaf5271928ae5a9844089e2778053593988e38f))
+
 ## [0.16.0](https://github.com/pontivehq/pontive-python/compare/v0.15.0...v0.16.0) (2026-12-15)
 
 
