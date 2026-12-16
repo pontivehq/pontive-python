@@ -22,7 +22,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
-| A paid call: its authorization and its consume or hold in one request | `client.decisions.require_and_consume`, `require_and_hold` |
+| A paid call: its authorization and its consume or hold in one request | `client.decisions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
 | Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
 
@@ -521,6 +521,48 @@ async with await client.decisions.require_and_hold(
 
 `Pontive` is the same, without `await`. `client.decisions.decide(body)` is the
 route itself.
+
+**FastAPI.** `require_and_consume` and `require_and_hold` in `pontive.fastapi`
+are dependencies that verify the token and decide before the route runs, with
+the `Idempotency-Key` header as the transaction id unless you map it. A held
+route sets `request.state.usage` to its settle lines, settled once it returns;
+a route that raises releases the hold. `add_resource_server` answers the
+refusals.
+
+```python
+pay = require_and_consume(rs, client.decisions, permission="invoice_pay",
+                          resource=lambda request: ResourceRef("invoice", request.path_params["id"]),
+                          feature="ai_credits", quantity=12, details=lambda request: request.json())
+
+@app.post("/invoices/{id}/pay", dependencies=[Depends(pay)])
+async def pay_invoice(id: str): ...
+```
+
+**MCP servers.** A per-tool map decides each paid tool before it runs. The
+transaction id is the MCP session id and the request id; a transport with
+none (stateless HTTP, stdio) maps `transaction_id` per tool. An approval asks
+the client to open the approval page, as `require_tool` does; a refusal is the
+tool's error, naming the reason ("actor limit reached: 496 of 500 ai_credits").
+
+```python
+from pontive.mcp import ToolDecision, ToolDecisions, report_usage
+
+paid = ToolDecisions(client.decisions, {
+    "pay_invoice": ToolDecision(permission="invoice_pay",
+                                resource=lambda args: ResourceRef("invoice", args["invoice_id"]),
+                                feature="ai_credits", quantity=12),
+    "summarize": ToolDecision(permission="doc_read",
+                              resource=lambda args: ResourceRef("doc", args["doc_id"]),
+                              lines=[{"feature": "llm_output_tokens", "quantity": 4000, "estimated": True}]),
+})
+
+@server.tool()
+@paid
+async def summarize(doc_id: str, ctx: Context) -> str:
+    answer = await model(doc_id)
+    report_usage([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])   # settles the hold
+    return answer.text
+```
 
 ## Manage your instance
 

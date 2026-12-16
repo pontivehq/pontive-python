@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
 from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Principal, ResourceServer, ServerAuth, Session
@@ -187,3 +187,125 @@ class TestSessions:
 
         with pytest.raises(RuntimeError, match="PontiveMiddleware"):
             TestClient(app).get("/")
+
+
+# --- paid routes (pontive-spec 56 §6.1) --------------------------------------------------
+
+
+def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
+    from pontive import ResourceRef
+    from pontive.fastapi import require_and_consume, require_and_hold
+    from tests.test_decisions import FakeAuthz
+
+    api = FakeAuthz()
+    decisions = api.async_client().decisions
+    rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
+    app = FastAPI()
+    add_resource_server(app, rs)
+    pay = require_and_consume(
+        rs,
+        decisions,
+        permission="invoice_pay",
+        resource=lambda request: ResourceRef("invoice", request.path_params["id"]),
+        feature="ai_credits",
+        quantity=12,
+        scopes=["files:read"],
+        summary=lambda request: f"Pay invoice {request.path_params['id']}",
+        details=lambda request: request.json(),
+    )
+    summarize = require_and_hold(
+        rs,
+        decisions,
+        permission="doc_read",
+        resource={"type": "doc", "id": "doc_1"},
+        lines=[{"feature": "llm_output_tokens", "quantity": 4000}],
+    )
+
+    @app.post("/invoices/{id}/pay")
+    async def pay_invoice(id: str, decision: Any = Depends(pay)) -> dict[str, Any]:
+        return {"allowed": decision["allowed"]}
+
+    @app.post("/summaries")
+    async def summaries(request: Request, hold: Any = Depends(summarize)) -> dict[str, Any]:
+        if request.query_params.get("fail"):
+            raise RuntimeError("the model failed")
+        request.state.usage = [{"feature": "llm_output_tokens", "quantity": 412}]
+        return {"hold": hold.hold_id}
+
+    @app.post("/direct")
+    async def direct(principal: Principal = Depends(require_bearer(rs))) -> dict[str, Any]:
+        await decisions.require_and_consume(
+            principal, permission="p", resource=ResourceRef("doc", "d"), feature="f", transaction_id="t"
+        )
+        return {}
+
+    return TestClient(app, base_url=RESOURCE, raise_server_exceptions=False), api, decisions
+
+
+class TestPaidRoutes:
+    def headers(self, issuer: MockIssuer, **claims: Any) -> dict[str, str]:
+        token = issuer.access_token(org_id="org_acme", **claims)
+        return {"authorization": f"Bearer {token}", "idempotency-key": "req_1"}
+
+    def test_a_route_held_to_a_consume(self, issuer: MockIssuer) -> None:
+        from pontive import details_digest
+
+        client, api, _decisions = paid_app(issuer)
+        res = client.post("/invoices/inv_42/pay", json={"amount": 2500}, headers=self.headers(issuer))
+        assert res.status_code == 200 and res.json() == {"allowed": True}
+        (body,) = api.bodies("/v1/decisions")
+        assert (body["transaction_id"], body["resource"]) == ("req_1", {"type": "invoice", "id": "inv_42"})
+        assert body["approval"] == {"summary": "Pay invoice inv_42", "details_digest": details_digest({"amount": 2500})}
+
+    def test_refusals_answer_as_the_spec_says(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import LIMIT, error, refused, reply
+
+        client, api, _decisions = paid_app(issuer)
+        headers = self.headers(issuer)
+        api.decision = lambda body, n: reply(200, refused("entitlement", "actor_limit_reached"))
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 402
+        assert res.json() == {"error": {"code": "actor_limit_reached", "limit": LIMIT}}
+        api.decision = lambda body, n: reply(200, refused("authorization", "not_permitted"))
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 403 and res.json()["error"] == "insufficient_permission"
+        api.decision = lambda body, n: reply(200, refused("approval", "approval_required"))
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 403 and res.json()["error"]["approval_request_id"] == "apr_1"
+        api.decision = lambda body, n: error(429, "consume_busy", retry_after="1")
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 429 and res.headers["retry-after"] == "1"
+        assert res.json() == {"error": {"code": "consume_busy"}}
+        api.decision = lambda body, n: error(503, "authorization_unavailable")
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 503
+        # A route's own call is answered the same way.
+        api.decision = lambda body, n: reply(200, refused("entitlement", "balance_exhausted"))
+        assert client.post("/direct", headers=headers).status_code == 402
+
+    def test_scopes_first_and_a_transaction_id_required(self, issuer: MockIssuer) -> None:
+        client, api, _decisions = paid_app(issuer)
+        res = client.post("/invoices/inv_42/pay", json={}, headers=self.headers(issuer, scope="other"))
+        assert res.status_code == 403 and res.json()["error"] == "insufficient_scope"
+        headers = self.headers(issuer)
+        del headers["idempotency-key"]
+        assert client.post("/invoices/inv_42/pay", json={}, headers=headers).status_code == 400
+        assert client.post("/invoices/inv_42/pay", json={}).status_code == 401
+        assert api.calls == []
+
+    def test_a_held_route_settles_its_usage_or_releases(self, issuer: MockIssuer) -> None:
+        import asyncio
+
+        from tests.test_decisions import held, reply
+
+        client, api, decisions = paid_app(issuer)
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        with client:
+            res = client.post("/summaries", headers=self.headers(issuer))
+            assert res.status_code == 200 and res.json() == {"hold": "hold_1"}
+            assert client.post("/summaries?fail=1", headers=self.headers(issuer)).status_code == 500
+            asyncio.run(decisions.flush())
+        assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [
+            {"lines": [{"feature": "llm_output_tokens", "quantity": "412"}]}
+        ]
+        assert len(api.to("/v1/entitlements/holds/hold_2/release")) == 1

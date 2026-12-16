@@ -8,9 +8,19 @@ import httpx
 import pytest
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.mcpserver import Context, MCPServer
 
 from pontive import Principal, ResourceServer
-from pontive.mcp import PontiveAccessToken, TokenVerifier, auth_settings, current_principal, require_tool
+from pontive.mcp import (
+    PontiveAccessToken,
+    TokenVerifier,
+    ToolDecision,
+    ToolDecisions,
+    auth_settings,
+    current_principal,
+    report_usage,
+    require_tool,
+)
 from tests.issuer import ISSUER, MockIssuer
 
 MCP = "https://mcp.acme.test/mcp"
@@ -196,3 +206,207 @@ async def test_require_tool_when_pontive_cannot_be_asked(issuer: MockIssuer) -> 
     )
     with pytest.raises(tool_error(), match="cannot ask for"):
         await gate.call(Session(url_mode=True))
+
+
+# --- paid tools (pontive-spec 56 §6.2) ---------------------------------------------------
+
+
+def paid_tools(api: Any) -> ToolDecisions:
+    from pontive import ResourceRef
+
+    return ToolDecisions(
+        api.async_client().decisions,
+        {
+            "pay_invoice": ToolDecision(
+                permission="invoice_pay",
+                resource=lambda args: ResourceRef("invoice", args["invoice_id"]),
+                feature="ai_credits",
+                quantity=lambda args: args["amount"],
+                summary=lambda args: f"Pay invoice {args['invoice_id']}",
+            ),
+            "summarize": ToolDecision(
+                permission="doc_read",
+                resource={"type": "doc", "id": "doc_1"},
+                lines=[{"feature": "llm_output_tokens", "quantity": 4000, "estimated": True}],
+                scopes=["files:read"],
+            ),
+        },
+    )
+
+
+class PaidCall:
+    """One tools/call, as the MCP SDK runs it: the verified token in context, and the tool's Context."""
+
+    def __init__(self, issuer: MockIssuer, session: Any = None, session_id: str | None = "s81") -> None:
+        self.issuer = issuer
+        headers = {"mcp-session-id": session_id} if session_id else {}
+        self.ctx = SimpleNamespace(headers=headers, request_id="17", session=session)
+
+    async def __call__(self, tool: Any, **arguments: Any) -> Any:
+        rs = make_rs(self.issuer)
+        access = await TokenVerifier(rs).verify_token(self.issuer.access_token(aud=MCP, org_id="org_acme"))
+        assert access is not None
+        reset = auth_context_var.set(AuthenticatedUser(access))
+        try:
+            return await tool(**arguments, ctx=self.ctx)
+        finally:
+            auth_context_var.reset(reset)
+
+
+class TestToolDecisions:
+    async def test_a_consume_is_decided_before_the_tool_runs(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz
+
+        api = FakeAuthz()
+        ran: list[str] = []
+
+        @paid_tools(api)
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
+            ran.append(invoice_id)
+            return "paid"
+
+        assert await PaidCall(issuer)(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
+        (body,) = api.bodies("/v1/decisions")
+        assert (body["mode"], body["transaction_id"], body["feature"], body["quantity"]) == (
+            "consume",
+            "s81:17",
+            "ai_credits",
+            "12",
+        )
+        assert body["resource"] == {"type": "invoice", "id": "inv_42"}
+        assert body["approval"]["summary"] == "Pay invoice inv_42"
+        assert ran == ["inv_42"]
+
+    async def test_a_refusal_is_the_tools_error_and_the_tool_never_runs(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz, error, refused, reply
+
+        api = FakeAuthz()
+        ran: list[str] = []
+
+        @paid_tools(api)
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
+            ran.append(invoice_id)
+            return "paid"
+
+        call = PaidCall(issuer)
+        api.decision = lambda body, n: reply(200, refused("entitlement", "actor_limit_reached"))
+        with pytest.raises(tool_error(), match="actor limit reached: 496 of 500 ai_credits") as err:
+            await call(pay_invoice, invoice_id="inv_42", amount=12)
+        assert "secret" not in str(err.value)  # never the explanation
+        api.decision = lambda body, n: reply(200, refused("authorization", "not_permitted"))
+        with pytest.raises(tool_error(), match="not_permitted"):
+            await call(pay_invoice, invoice_id="inv_42", amount=12)
+        api.decision = lambda body, n: error(429, "consume_busy", retry_after="2")
+        with pytest.raises(tool_error(), match="consume_busy"):
+            await call(pay_invoice, invoice_id="inv_42", amount=12)
+        assert ran == []
+
+    async def test_an_approval_is_elicited_then_decided_again(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz, consumed, refused, reply
+
+        api = FakeAuthz()
+        api.decision = lambda body, n: reply(200, refused("approval", "approval_required") if n == 1 else consumed())
+
+        @paid_tools(api)
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
+            return "paid"
+
+        session = Session(url_mode=True)
+        assert await PaidCall(issuer, session)(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
+        assert [e["elicitation_id"] for e in session.elicited] == ["apr_1"]
+        first, second = api.bodies("/v1/decisions")
+        assert first == second
+
+        api.decision = lambda body, n: reply(200, refused("approval", "approval_required"))
+        with pytest.raises(tool_error(), match=r"Approve it at: https://acme\.test/approve"):
+            await PaidCall(issuer)(pay_invoice, invoice_id="inv_42", amount=12)
+
+    async def test_a_held_tool_settles_what_it_reports_and_releases_on_an_error(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz, held, reply
+
+        api = FakeAuthz()
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        tools = paid_tools(api)
+
+        @tools
+        async def summarize(fail: bool, ctx: Context) -> str:
+            if fail:
+                raise RuntimeError("the model failed")
+            report_usage([{"feature": "llm_output_tokens", "quantity": 412}])
+            return "summary"
+
+        call = PaidCall(issuer)
+        assert await call(summarize, fail=False) == "summary"
+        with pytest.raises(RuntimeError):
+            await call(summarize, fail=True)
+        await tools.decisions.flush()
+        body = api.bodies("/v1/decisions")[0]
+        assert (body["mode"], body["lines"][0]["estimated"]) == ("hold", True)
+        assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [
+            {"lines": [{"feature": "llm_output_tokens", "quantity": "412"}]}
+        ]
+        assert len(api.to("/v1/entitlements/holds/hold_2/release")) == 1
+        assert api.to("/v1/entitlements/holds/hold_1/release") == []
+
+    async def test_without_a_session_id_a_transaction_id_is_mapped(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz
+
+        api = FakeAuthz()
+        tools = paid_tools(api)
+
+        @tools
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
+            return "paid"
+
+        with pytest.raises(tool_error(), match="no MCP session id"):
+            await PaidCall(issuer, session_id=None)(pay_invoice, invoice_id="inv_42", amount=12)
+        assert api.calls == []
+
+        mapped = ToolDecisions(
+            tools.decisions,
+            {
+                "pay": ToolDecision(
+                    permission="invoice_pay",
+                    resource={"type": "invoice", "id": "inv_42"},
+                    feature="ai_credits",
+                    transaction_id=lambda args: f"pay:{args['key']}",
+                )
+            },
+        )
+
+        @mapped.tool("pay")
+        async def pay_with_key(key: str, ctx: Context) -> str:
+            return "paid"
+
+        await PaidCall(issuer, session_id=None)(pay_with_key, key="k1")
+        assert api.bodies("/v1/decisions")[0]["transaction_id"] == "pay:k1"
+
+    async def test_the_mcp_server_sees_the_tools_own_arguments(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz
+
+        server = MCPServer("t")
+
+        @server.tool()
+        @paid_tools(FakeAuthz())
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
+            return "paid"
+
+        (tool,) = await server.list_tools()
+        assert set(tool.input_schema["properties"]) == {"invoice_id", "amount"}
+
+    def test_a_tool_is_configured_whole(self) -> None:
+        from tests.test_decisions import FakeAuthz
+
+        with pytest.raises(ValueError, match="not both"):
+            ToolDecision(permission="p", resource={"type": "t", "id": "i"})
+        tools = paid_tools(FakeAuthz())
+        with pytest.raises(ValueError, match="not in the ToolDecisions map"):
+            tools.tool("other")
+        with pytest.raises(ValueError, match="takes the MCP Context"):
+
+            @tools
+            async def pay_invoice(invoice_id: str) -> str:
+                return "paid"
+
+        with pytest.raises(TypeError, match="AsyncPontive"):
+            ToolDecisions(FakeAuthz().sync_client().decisions, {})  # type: ignore[arg-type]

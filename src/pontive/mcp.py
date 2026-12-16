@@ -22,6 +22,40 @@ The MCP Python SDK's token verifier, over a :class:`~pontive.ResourceServer`::
 The SDK serves the protected resource metadata and answers ``401``/``403``
 itself; the verifier checks the token as the resource server does.
 
+**Paid tools** (pontive-spec 56 §6.2). A per-tool map, beside the tool-scope
+map, decides each paid tool's call before it runs, in one request: may the
+caller do it, and is it paid for::
+
+    from pontive import ResourceRef
+    from pontive.management import AsyncPontive
+    from pontive.mcp import ToolDecision, ToolDecisions, report_usage
+
+    client = AsyncPontive()  # a key with the decision role
+    paid = ToolDecisions(client.decisions, {
+        "pay_invoice": ToolDecision(
+            permission="invoice_pay",
+            resource=lambda args: ResourceRef("invoice", args["invoice_id"]),
+            feature="ai_credits", quantity=12,
+        ),
+        "summarize": ToolDecision(  # priced after it runs: held, then settled
+            permission="doc_read",
+            resource=lambda args: ResourceRef("doc", args["doc_id"]),
+            lines=[{"feature": "llm_output_tokens", "quantity": 4000, "estimated": True}],
+        ),
+    })
+
+    @server.tool()
+    @paid
+    async def summarize(doc_id: str, ctx: Context) -> str:
+        answer = await model(doc_id)
+        report_usage([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])
+        return answer.text
+
+The transaction id is the MCP session id and the request id, stable across
+the transport's retries of one call. An approval asks the client to open the
+approval page, as :func:`require_tool` does; a refusal is the tool's error,
+naming the reason and never the explanation.
+
 **Approval gates.** A tool whose scope is in the token's ``approval_scopes``
 needs a person's approval. :func:`require_tool` makes the action check; while
 approval is required it asks a client that declared URL-mode elicitation to
@@ -32,19 +66,51 @@ and the caller retries the tool once approved.
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import importlib
-from collections.abc import Mapping, Sequence
-from typing import Any
+import inspect
+import math
+import typing
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, TypeAlias, TypeVar
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from pydantic import Field
 
-from .errors import ApprovalRequiredError, ApprovalUnavailableError, BearerError
+from .authorization import ResourceRef
+from .errors import ApprovalRequiredError, ApprovalUnavailableError, BearerError, EntitlementRefusedError
+from .management import (
+    AsyncDecisionHold,
+    AsyncDecisions,
+    AuthorizationUnavailableError,
+    CustomerUnresolvedError,
+    DecisionHoldLine,
+    EntitlementUnavailableError,
+    RateLimitError,
+    SettleLine,
+)
+from .management._usage import PropertyValue, Quantity
 from .resource_server import Principal, ResourceServer
 
-__all__ = ["PontiveAccessToken", "TokenVerifier", "auth_settings", "current_principal", "require_tool"]
+__all__ = [
+    "PontiveAccessToken",
+    "TokenVerifier",
+    "ToolDecision",
+    "ToolDecisions",
+    "auth_settings",
+    "current_principal",
+    "report_usage",
+    "require_tool",
+]
+
+F = TypeVar("F", bound=Callable[..., Any])
+T = TypeVar("T")
+#: A value, or a function of the tool's arguments that gives it.
+Arg: TypeAlias = "T | Callable[[Mapping[str, Any]], T]"
 
 
 class PontiveAccessToken(AccessToken):
@@ -197,3 +263,237 @@ async def require_tool(
         except ApprovalRequiredError as again:
             first = again
     raise _tool_error(_approval_text(first)) from None
+
+
+# --- paid tools (pontive-spec 56 §6.2) ---------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ToolDecision:
+    """
+    How one paid tool is decided: the permission on a resource, and what the
+    call pays. ``feature`` (and ``quantity``, default 1) consumes before the
+    tool runs; ``lines`` holds the worst case instead, and the tool's
+    :func:`report_usage` settles it after. Any field but ``permission`` and
+    ``feature`` may be a function of the tool's arguments.
+    """
+
+    permission: str
+    resource: Arg[ResourceRef | Mapping[str, str]]
+    feature: str | None = None
+    quantity: Arg[Quantity] | None = None
+    lines: Arg[Sequence[DecisionHoldLine]] | None = None
+    event_type: str | None = None
+    properties: Arg[Mapping[str, PropertyValue]] | None = None
+    #: What an approver sees, where an approval rule gates the tool; the arguments are the approved details.
+    summary: Arg[str] | None = None
+    #: Tested against the token before anything is asked (56 D7).
+    scopes: Sequence[str] | None = None
+    #: Who pays; default the token's organization's Customer.
+    customer_id: Arg[str] | None = None
+    hold_ttl: int | None = None
+    estimate_margin: Quantity | None = None
+    #: The call's transaction id, for a transport with no session id (stateless HTTP, stdio).
+    transaction_id: Callable[[Mapping[str, Any]], str] | None = None
+
+    def __post_init__(self) -> None:
+        if (self.feature is None) == (self.lines is None):
+            raise ValueError("pontive: a paid tool takes a feature to consume, or lines to hold, not both")
+
+
+class _Reported:
+    __slots__ = ("lines",)
+
+    def __init__(self) -> None:
+        self.lines: list[SettleLine] | None = None
+
+
+_REPORTED: contextvars.ContextVar[_Reported | None] = contextvars.ContextVar("pontive_reported_usage", default=None)
+
+
+def report_usage(lines: Sequence[SettleLine]) -> None:
+    """
+    Inside a held tool of :class:`ToolDecisions`: the call's actual usage,
+    which settles its hold once the tool returns. A tool that returns without
+    reporting leaves the hold to expire at its held amounts; one that fails
+    releases it.
+    """
+    reported = _REPORTED.get()
+    if reported is None:
+        raise RuntimeError("pontive: report_usage is called inside a tool that ToolDecisions holds for")
+    reported.lines = list(lines)
+
+
+def _arg(value: Any, arguments: Mapping[str, Any]) -> Any:
+    return value(arguments) if callable(value) else value
+
+
+def _context_parameter(fn: Callable[..., Any]) -> str | None:
+    """The tool's MCP ``Context`` parameter, which the MCP SDK fills by its type."""
+    try:
+        hints = typing.get_type_hints(fn)
+    except Exception:
+        hints = {}
+    for name, hint in hints.items():
+        for cls in (hint, typing.get_origin(hint), *typing.get_args(hint)):
+            if isinstance(cls, type) and cls.__name__ == "Context" and cls.__module__.startswith("mcp."):
+                return name
+    return None
+
+
+def _session_id(ctx: Any) -> str | None:
+    """The MCP session id, from the request's ``Mcp-Session-Id`` header; None on stdio and stateless HTTP."""
+    headers: Any = None
+    try:
+        headers = getattr(ctx, "headers", None)
+        if headers is None:
+            headers = getattr(getattr(ctx.request_context, "request", None), "headers", None)
+    except (AttributeError, ValueError):
+        return None
+    value = headers.get("mcp-session-id") if headers is not None else None
+    return value if isinstance(value, str) and value else None
+
+
+def _transaction_id(entry: ToolDecision, ctx: Any, arguments: Mapping[str, Any]) -> str:
+    if entry.transaction_id is not None:
+        return entry.transaction_id(arguments)
+    session = _session_id(ctx)
+    try:
+        request_id = getattr(ctx, "request_id", None)
+    except ValueError:
+        request_id = None
+    if session is None or request_id is None:
+        raise _tool_error(
+            "This paid tool cannot be called here: the transport has no MCP session id to name the call by. "
+            "The server maps a transaction_id for it."
+        )
+    return f"{session}:{request_id}"
+
+
+def _entitlement_text(err: EntitlementRefusedError) -> str:
+    """The reason in words, with the limit's use: "actor limit reached: 496 of 500 ai_credits"."""
+    text = f"This call is not paid for: {err.reason.replace('_', ' ')}"
+    limit = err.limit or {}
+    used, allowance = limit.get("used"), limit.get("allowance")
+    measure = limit.get("measure")
+    feature = (measure.get("feature") if isinstance(measure, Mapping) else None) or err.feature
+    if used is not None and allowance is not None:
+        text += f": {used} of {allowance}" + (f" {feature}" if feature else "")
+    return text + "."
+
+
+def _refusal_text(err: Exception) -> str | None:
+    if isinstance(err, BearerError):
+        return err.description
+    if isinstance(err, EntitlementRefusedError):
+        return _entitlement_text(err)
+    if isinstance(err, RateLimitError):
+        wait = f" Try again in {math.ceil(err.retry_after)} seconds." if err.retry_after is not None else ""
+        return f"This call cannot be decided now ({err.code}).{wait}"
+    if isinstance(err, (AuthorizationUnavailableError, EntitlementUnavailableError)):
+        return f"This call cannot be decided now ({err.code}). Try again shortly."
+    if isinstance(err, CustomerUnresolvedError):
+        return "This call is not paid for: the organization has no billing account."
+    return None
+
+
+class ToolDecisions:
+    """
+    The per-tool map of paid tools (pontive-spec 56 §6.2), as a decorator for
+    a tool function, under ``@server.tool()``. Each call is decided before
+    the tool runs: a consume, or a hold the tool's :func:`report_usage`
+    settles and a tool error releases. The tool takes the MCP ``Context``.
+    """
+
+    def __init__(self, decisions: AsyncDecisions, tools: Mapping[str, ToolDecision]) -> None:
+        if not isinstance(decisions, AsyncDecisions):
+            raise TypeError("pontive: ToolDecisions takes an AsyncPontive's decisions (client.decisions)")
+        self.decisions = decisions
+        self.tools = dict(tools)
+
+    def __call__(self, fn: F) -> F:
+        """Decides the tool named as the function."""
+        return self.tool(fn.__name__)(fn)
+
+    def tool(self, name: str) -> Callable[[F], F]:
+        """Decides the tool ``name``, for a function registered under another name."""
+        entry = self.tools.get(name)
+        if entry is None:
+            raise ValueError(f"pontive: the tool {name!r} is not in the ToolDecisions map")
+
+        def decorate(fn: F) -> F:
+            ctx_name = _context_parameter(fn)
+            if ctx_name is None:
+                raise ValueError(f"pontive: the paid tool {name!r} takes the MCP Context, for its request id")
+            signature = inspect.signature(fn)
+
+            @functools.wraps(fn)
+            async def tool(*args: Any, **kwargs: Any) -> Any:
+                bound = signature.bind(*args, **kwargs)
+                ctx = bound.arguments.get(ctx_name)
+                arguments = {k: v for k, v in bound.arguments.items() if k != ctx_name}
+                hold = await self._decide(entry, ctx, arguments)
+                reported = _Reported()
+                reset = _REPORTED.set(reported)
+                try:
+                    result = fn(*args, **kwargs)
+                    if inspect.isawaitable(result):
+                        result = await result
+                except BaseException:
+                    if hold is not None and not hold.closed:
+                        await hold.release()
+                    raise
+                finally:
+                    _REPORTED.reset(reset)
+                if hold is not None and not hold.closed:
+                    if getattr(result, "isError", False) is True:
+                        await hold.release()
+                    elif reported.lines is not None:
+                        await hold.settle(reported.lines)
+                    else:
+                        hold._left_open(False)
+                return result
+
+            return typing.cast("F", tool)
+
+        return decorate
+
+    async def _decide(self, entry: ToolDecision, ctx: Any, arguments: Mapping[str, Any]) -> AsyncDecisionHold | None:
+        principal = current_principal()
+        if principal is None:
+            raise _tool_error("No verified caller: the server needs pontive.mcp.TokenVerifier.")
+        options: dict[str, Any] = {
+            "permission": entry.permission,
+            "resource": _arg(entry.resource, arguments),
+            "transaction_id": _transaction_id(entry, ctx, arguments),
+            "event_type": entry.event_type,
+            "properties": _arg(entry.properties, arguments),
+            "customer_id": _arg(entry.customer_id, arguments),
+            "scopes": entry.scopes,
+            "summary": _arg(entry.summary, arguments),
+            "details": dict(arguments),
+        }
+        elicited = False
+        while True:
+            try:
+                if entry.lines is not None:
+                    return await self.decisions.require_and_hold(
+                        principal,
+                        lines=_arg(entry.lines, arguments),
+                        hold_ttl=entry.hold_ttl,
+                        estimate_margin=entry.estimate_margin,
+                        **options,
+                    )
+                await self.decisions.require_and_consume(
+                    principal, feature=entry.feature or "", quantity=_arg(entry.quantity, arguments), **options
+                )
+                return None
+            except ApprovalRequiredError as err:
+                if elicited or not await _elicit(ctx, err):
+                    raise _tool_error(_approval_text(err)) from None
+                elicited = True
+            except Exception as err:
+                text = _refusal_text(err)
+                if text is None:
+                    raise
+                raise _tool_error(text) from None

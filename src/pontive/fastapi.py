@@ -24,32 +24,77 @@ An API that accepts Pontive access tokens::
 
     @app.get("/files")
     async def files(principal: Principal = Depends(require_bearer(rs, scopes=["files:read"]))): ...
+
+A paid route, decided before it runs (pontive-spec 56 §6.1)::
+
+    from pontive.fastapi import require_and_consume, require_and_hold
+    from pontive.management import AsyncPontive
+
+    client = AsyncPontive()  # a key with the decision role
+
+    @app.post("/invoices/{id}/pay", dependencies=[Depends(require_and_consume(
+        rs, client.decisions,
+        permission="invoice_pay",
+        resource=lambda request: ResourceRef("invoice", request.path_params["id"]),
+        feature="ai_credits", quantity=12,
+    ))])
+    async def pay(id: str): ...
+
+    @app.post("/summaries")
+    async def summarize(request: Request, hold=Depends(require_and_hold(rs, client.decisions, ...))):
+        answer = await model(...)
+        request.state.usage = [{"feature": "llm_output_tokens", "quantity": answer.output_tokens}]
+
+The transaction id is the ``Idempotency-Key`` header unless you map it. A
+held route settles ``request.state.usage`` once it returns, and releases the
+hold when it raises. A refusal answers ``403``, ``402``, ``429`` or ``503``
+with :func:`add_resource_server`'s handlers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
-from typing import Any
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import URL
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .errors import ApprovalRequiredError, BearerError
+from .authorization import ResourceRef
+from .errors import ApprovalRequiredError, AuthorizationRefusedError, BearerError, EntitlementRefusedError
 from .http import AuthRequest, AuthResponse
+from .management import (
+    AsyncDecisionHold,
+    AsyncDecisions,
+    AuthorizationUnavailableError,
+    DecisionHoldLine,
+    EntitlementUnavailableError,
+    RateLimitError,
+    decision_response,
+)
 from .resource_server import Principal, ResourceServer
 from .server_auth import ServerAuth, Session, is_page_navigation
 
+if TYPE_CHECKING:
+    from .management._generated.types import Decision
+    from .management._usage import PropertyValue, Quantity
+
 __all__ = [
     "BearerHTTPException",
+    "DecisionHTTPException",
     "PontiveMiddleware",
     "add_resource_server",
     "get_session",
+    "require_and_consume",
+    "require_and_hold",
     "require_bearer",
     "require_session",
     "to_response",
 ]
+
+T = TypeVar("T")
 
 SESSION_KEY = "pontive_session"
 AUTH_KEY = "pontive_auth"
@@ -191,18 +236,229 @@ def require_bearer(
     return dependency
 
 
+class DecisionHTTPException(HTTPException):
+    """
+    A paid route's refusal as FastAPI's exception (pontive-spec 56 §6.1):
+    ``403`` by authorization or for an approval, ``402`` by billing, ``429``
+    for ``consume_busy`` after its retries, ``503`` when Pontive did not
+    answer. :func:`add_resource_server`'s handler sends :attr:`response` as it is.
+    """
+
+    def __init__(self, error: Exception, response: AuthResponse) -> None:
+        headers = {k: v for k, v in response.headers if k.lower() != "content-type"}
+        super().__init__(status_code=response.status, detail=response.json(), headers=headers)
+        self.error = error
+        self.response = response
+
+
+def _arg(value: T | Callable[[Request], T], request: Request) -> T:
+    return value(request) if callable(value) else value
+
+
+def _idempotency_key(request: Request) -> str | None:
+    return request.headers.get("idempotency-key")
+
+
+async def _decision_options(
+    request: Request,
+    rs: ResourceServer,
+    *,
+    permission: str,
+    resource: Any,
+    transaction_id: Callable[[Request], str | None],
+    event_type: str | None,
+    properties: Any,
+    customer_id: Any,
+    scopes: Sequence[str],
+    summary: Any,
+    details: Callable[[Request], Any] | None,
+) -> tuple[Principal, dict[str, Any]]:
+    principal = getattr(request.state, "principal", None)
+    if not isinstance(principal, Principal):
+        try:
+            principal = await rs.averify(request.headers)
+        except (BearerError, ApprovalRequiredError) as err:
+            raise BearerHTTPException(err) from None
+        request.state.principal = principal
+    tx = transaction_id(request)
+    if not tx:
+        raise HTTPException(status_code=400, detail="an Idempotency-Key header is required, one per call")
+    options: dict[str, Any] = {
+        "permission": permission,
+        "resource": _arg(resource, request),
+        "transaction_id": tx,
+        "event_type": event_type,
+        "properties": _arg(properties, request),
+        "customer_id": _arg(customer_id, request),
+        "scopes": scopes,
+        "summary": _arg(summary, request),
+    }
+    if details is not None:
+        given = details(request)
+        options["details"] = await given if inspect.isawaitable(given) else given
+    return principal, options
+
+
+def _refused(err: Exception) -> Exception:
+    answered = decision_response(err)
+    return err if answered is None else DecisionHTTPException(err, answered)
+
+
+def require_and_consume(
+    rs: ResourceServer,
+    decisions: AsyncDecisions,
+    *,
+    permission: str,
+    resource: ResourceRef | Mapping[str, str] | Callable[[Request], ResourceRef | Mapping[str, str]],
+    feature: str,
+    quantity: Quantity | Callable[[Request], Quantity] | None = None,
+    transaction_id: Callable[[Request], str | None] = _idempotency_key,
+    event_type: str | None = None,
+    properties: Mapping[str, PropertyValue] | Callable[[Request], Mapping[str, PropertyValue]] | None = None,
+    customer_id: str | Callable[[Request], str | None] | None = None,
+    scopes: Sequence[str] = (),
+    summary: str | Callable[[Request], str] | None = None,
+    details: Callable[[Request], Any] | None = None,
+) -> Callable[[Request], Awaitable[Decision]]:
+    """
+    A dependency that holds a route to one paid decision, as
+    :func:`require_bearer` holds it to a permission: it verifies the token
+    (or takes ``request.state.principal``), and consumes ``quantity`` of
+    ``feature`` with :meth:`~pontive.management.AsyncDecisions.require_and_consume`
+    before the route runs. It returns the decision, also on ``request.state.decision``.
+
+    Any option but ``permission`` and ``feature`` may be a function of the
+    request. ``details`` (it may be async, as ``Request.json``) binds a
+    one-call approval to the call. A refusal is a :class:`DecisionHTTPException`.
+    """
+
+    async def dependency(request: Request) -> Decision:
+        principal, options = await _decision_options(
+            request,
+            rs,
+            permission=permission,
+            resource=resource,
+            transaction_id=transaction_id,
+            event_type=event_type,
+            properties=properties,
+            customer_id=customer_id,
+            scopes=scopes,
+            summary=summary,
+            details=details,
+        )
+        try:
+            decision = await decisions.require_and_consume(
+                principal, feature=feature, quantity=_arg(quantity, request), **options
+            )
+        except Exception as err:
+            raise _refused(err) from None
+        request.state.decision = decision
+        return decision
+
+    return dependency
+
+
+def require_and_hold(
+    rs: ResourceServer,
+    decisions: AsyncDecisions,
+    *,
+    permission: str,
+    resource: ResourceRef | Mapping[str, str] | Callable[[Request], ResourceRef | Mapping[str, str]],
+    lines: Sequence[DecisionHoldLine] | Callable[[Request], Sequence[DecisionHoldLine]],
+    transaction_id: Callable[[Request], str | None] = _idempotency_key,
+    hold_ttl: int | None = None,
+    estimate_margin: Quantity | None = None,
+    customer_id: str | Callable[[Request], str | None] | None = None,
+    scopes: Sequence[str] = (),
+    summary: str | Callable[[Request], str] | None = None,
+    details: Callable[[Request], Any] | None = None,
+) -> Callable[[Request], AsyncIterator[AsyncDecisionHold]]:
+    """
+    :func:`require_and_consume` for a route priced after it runs: billing
+    holds the worst case of ``lines`` before the route runs, and the route
+    reports its actual usage on ``request.state.usage``, as settle lines.
+    Once it returns, the hold is settled from them; when it raises, the hold
+    is released. The dependency's value is the
+    :class:`~pontive.management.AsyncDecisionHold`, to settle or release yourself.
+    """
+
+    async def dependency(request: Request) -> AsyncIterator[AsyncDecisionHold]:
+        principal, options = await _decision_options(
+            request,
+            rs,
+            permission=permission,
+            resource=resource,
+            transaction_id=transaction_id,
+            event_type=None,
+            properties=None,
+            customer_id=customer_id,
+            scopes=scopes,
+            summary=summary,
+            details=details,
+        )
+        try:
+            hold = await decisions.require_and_hold(
+                principal,
+                lines=_arg(lines, request),
+                hold_ttl=hold_ttl,
+                estimate_margin=estimate_margin,
+                **options,
+            )
+        except Exception as err:
+            raise _refused(err) from None
+        request.state.decision = hold.decision
+        try:
+            yield hold
+        except BaseException:
+            if not hold.closed:
+                await hold.release()
+            raise
+        if hold.closed:
+            return
+        usage = getattr(request.state, "usage", None)
+        if usage:
+            await hold.settle(usage)
+        else:
+            hold._left_open(False)
+
+    return dependency
+
+
 async def _bearer_error_handler(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, BearerHTTPException)
     return JSONResponse(exc.error.body(), status_code=exc.status_code, headers=exc.error.headers())
+
+
+async def _decision_error_handler(request: Request, exc: Exception) -> Response:
+    answered = exc.response if isinstance(exc, DecisionHTTPException) else decision_response(exc)
+    if answered is None:
+        raise exc
+    return to_response(answered)
+
+
+#: A route's own call to ``client.decisions`` raises these; the handlers answer them as the dependencies do.
+_DECISION_ERRORS: tuple[type[Exception], ...] = (
+    DecisionHTTPException,
+    AuthorizationRefusedError,
+    ApprovalRequiredError,
+    EntitlementRefusedError,
+    RateLimitError,
+    AuthorizationUnavailableError,
+    EntitlementUnavailableError,
+)
 
 
 def add_resource_server(app: FastAPI, rs: ResourceServer) -> None:
     """
     Serves ``rs``'s protected resource metadata (both paths, with CORS
     preflight) and, when on, the authorization server metadata proxy; and
-    answers a refused bearer token with the RFC 6750 body.
+    answers a refused bearer token with the RFC 6750 body, and a paid call's
+    refusal as pontive-spec 56 §6.1 says, raised by :func:`require_and_consume`,
+    :func:`require_and_hold` or a route's own call to ``client.decisions``.
     """
     app.add_exception_handler(BearerHTTPException, _bearer_error_handler)
+    for cls in _DECISION_ERRORS:
+        app.add_exception_handler(cls, _decision_error_handler)
 
     async def well_known(request: Request) -> Response:
         answered = await rs.ahandle_well_known(request.method, request.url.path, request.headers)

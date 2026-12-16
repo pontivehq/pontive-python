@@ -76,7 +76,12 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ASYNC", "PT", "RET"
 ignore = ["S101", "RET504", "TC001", "TC002", "TC003"]
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["fastapi.Depends", "pontive.fastapi.require_bearer"]
+extend-immutable-calls = [
+  "fastapi.Depends",
+  "pontive.fastapi.require_and_consume",
+  "pontive.fastapi.require_and_hold",
+  "pontive.fastapi.require_bearer",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S108", "PT018", "PT011", "S311", "E501", "RUF012"]
