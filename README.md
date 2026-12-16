@@ -24,6 +24,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
 | A paid call: its authorization and its consume or hold in one request | `client.decisions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
+| LLM calls through the `anthropic` and `openai` SDKs, held before and settled from their usage | `pontive.ai.http_client`, `client.ai.from_token(...).bind(...)` |
 | Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
 
 ## Protect an API
@@ -573,6 +574,77 @@ async def summarize(doc_id: str, ctx: Context) -> str:
     report_usage([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])   # settles the hold
     return answer.text
 ```
+
+## Metered LLM calls
+
+`pontive.ai` meters the calls your app makes through the provider's own SDK:
+an HTTP client for `anthropic` and `openai`, shared by every request, and a
+binding per request that says who pays and who used. Holds, settles and
+releases go through `client.decisions`' queue, and the client's key needs
+what a consume needs (`sys:meter:ingest` and `sys:billing:check`).
+
+```python
+import anthropic, openai, pontive
+
+client = pontive.Pontive()
+claude = anthropic.Anthropic(http_client=pontive.ai.http_client())
+gpt = openai.OpenAI(http_client=pontive.ai.http_client())
+
+with client.ai.from_token(principal).bind(preset="ai_credits_starter"):
+    try:
+        message = claude.messages.create(model=model, max_tokens=1024, messages=messages)
+    except pontive.MeteredCallRefusedError as err:
+        return out_of_credits(err.reason, err.limit)   # the provider was never called
+```
+
+`AsyncAnthropic` and `AsyncOpenAI` take `pontive.ai.async_http_client()`, bound
+by an `AsyncPontive`'s `client.ai`. The binding is a context variable, so it
+follows the request into threads and asyncio tasks, and concurrent requests
+keep their own.
+
+- **What is metered.** `POST` to a path ending `/messages`,
+  `/chat/completions`, `/responses` or `/embeddings`, under any base URL, so
+  Azure OpenAI and gateways that speak those APIs too. Everything else, and
+  every call outside a binding, passes through: an unbound LLM call is logged
+  once, or refused with `reason` `unbound` by `http_client(strict=True)`.
+- **One blocking call.** Each attempt holds the input at an estimate (UTF-8
+  bytes ÷ 3, plus `part_allowance` per image or file), marked `estimated`, and
+  the output at `max_tokens` (`default_max_output_tokens`, 4,096, when unset),
+  with `estimate_margin` `count_margin` (0.5). Only when billing refuses for an
+  amount, or answers `near_limit`, is the input counted by the provider's free
+  count endpoint and held again with the count (`count_tokens="near_limit"`;
+  `"always"` or `"never"`). Chat Completions, Embeddings and requests
+  Anthropic cannot count keep the estimate; a base URL whose count endpoint
+  answers `404` is not asked again.
+- **Refused** is `MeteredCallRefusedError`, an `EntitlementRefusedError`, with
+  `reason`, `limit`, `feature`, `warnings` and billing's `decision`. It is
+  raised through the provider's SDK as one of its own errors too, so the SDK
+  neither wraps nor retries it. `decision_response(err)` and `to_response()`
+  answer `402`, or `503` for `entitlement_unavailable`, `429` for
+  `hold_limit_reached`.
+- **Settled off the response path.** The answer is handed back untouched as
+  it arrives and read on the way: a streamed Chat Completions call gets
+  `stream_options.include_usage`, and its usage chunk is passed through. Once
+  the body ends, the hold is settled from the usage, one line per non-zero
+  token type (input, cached input, cache writes, output), or released on a
+  non-2xx answer or a network failure, in the background. A stream cut short
+  settles its last usage, or the input as held plus one output token per
+  content delta, `estimated`.
+- **Retries.** A retry by the provider's SDK holds again under the call's
+  transaction id once the failed attempt's release is answered. Each call's
+  transaction id is new unless the binding names one (`transaction_id`; the
+  n-th call of the binding is `{transaction_id}.{n}`).
+- **Billing down** applies each feature's last `on_unavailable`, as paid calls
+  do; when all allow, the call goes ahead and its usage is held and settled
+  once billing answers.
+
+`bind(feature=...)` takes one feature for every token, or
+`{"input": ..., "output": ..., "cached_input": ..., "cache_write": ...}`;
+`preset="ai_credits_starter"` is the AI starter template's features and its
+`llm_call` event type, after `key_prefix`. `client.ai.for_customer("cus_…",
+actor=...)` bills a Customer by id. To keep a provider SDK's own client
+settings, wrap only its transport: `pontive.ai.transport()` (an `httpx2` one,
+which the current `anthropic` package requires; it wraps an `httpx` one too).
 
 ## Manage your instance
 
