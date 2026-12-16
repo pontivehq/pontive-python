@@ -542,7 +542,7 @@ class Usage(_UsageBase):
     ``client.usage``: usage events, batched (pontive-spec 33, *SDK*).
 
     - :meth:`from_token` attributes them to a verified principal and finds who
-      pays; its key holds the ``usage_consume`` role.
+      pays; its key holds the ``decision`` role.
     - :meth:`track` sends one for a Customer you name; ``usage_ingest`` is
       enough.
 

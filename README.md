@@ -363,12 +363,12 @@ Bill usage to the caller's Customer and record who used it: the member, the
 agent acting for them, the third-party client a user's call came through, or
 the service account that relayed it. `from_token` reads all of it from the
 principal your resource server verified, never from a raw token. Its secret key
-holds the `usage_consume` role.
+holds the `decision` role.
 
 ```python
 import pontive
 
-client = pontive.Pontive()   # PONTIVE_SECRET_KEY, a key with the usage_consume role
+client = pontive.Pontive()   # PONTIVE_SECRET_KEY, a key with the decision role
 
 principal = rs.verify(request_headers)
 
