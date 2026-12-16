@@ -38,8 +38,8 @@ class Bound(Protocol):
     def release_transaction(self, attempt: Attempt) -> None:
         """Releases the attempt's transaction's hold, if one landed, off the response path."""
 
-    def write_late(self, attempt: Attempt, lines: list[dict[str, Any]]) -> None:
-        """Writes the usage of a call billing did not answer for, off the response path."""
+    def write_late(self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]) -> None:
+        """Writes the usage of a call billing did not answer for, off the response path: its hold, then its settle."""
 
 
 class SyncBound(Bound, Protocol):

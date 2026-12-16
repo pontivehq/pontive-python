@@ -14,12 +14,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
+import threading
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from types import ModuleType
 from typing import Any
 
-from ..errors import ConfigurationError, MeteredCallRefusedError
+from ..errors import ConfigurationError, UnmeteredCallError
 from . import engine, wire
 from .context import AsyncBound, Bound, SyncBound, current
 
@@ -42,34 +44,38 @@ _NOT_COPIED = frozenset(
 #: Seconds a count may take: it is on the blocking path, so it gives up early and the estimate stands.
 COUNT_TIMEOUT = {"connect": 5.0, "read": 10.0, "write": 10.0, "pool": 5.0}
 
-_warned_unbound = False
+_warned: set[str] = set()
+_warned_lock = threading.Lock()
+
+#: Why an LLM call outside any binding is not metered.
+UNBOUND = "it was made outside pontive.ai's binding: bind one with client.ai.from_token(principal).bind(...)"
 
 
 def _new_id() -> str:
-    return f"ai_{uuid.uuid4().hex}"
+    return f"llm_{uuid.uuid4()}"
 
 
-def _warn_unbound(url: str) -> None:
-    global _warned_unbound
-    if not _warned_unbound:
-        _warned_unbound = True
-        _logger.warning(
-            "[pontive] an LLM call to %s was made outside pontive.ai's binding and is not metered; "
-            "bind one with client.ai.from_token(principal).bind(...), or pass strict=True to refuse it",
-            url,
-        )
+def _warn_once(key: str, message: str, *args: object) -> None:
+    """Logs a warning once per process for each ``key``."""
+    with _warned_lock:
+        if key in _warned or len(_warned) >= 10_000:
+            return
+        _warned.add(key)
+    _logger.warning(message, *args)
 
 
-def _retry_count(request: Any) -> int:
-    try:
-        return max(int(request.headers.get("x-stainless-retry-count", "0")), 0)
-    except ValueError:
-        return 0
+def _unmetered(request: Any, why: str, strict: bool) -> None:
+    """A request on a metered path that cannot be metered: refused when ``strict``, else sent with a warning."""
+    url = f"{request.url.scheme}://{request.url.host}{request.url.path}"
+    if strict:
+        raise engine.provider_safe(UnmeteredCallError(why, url))
+    _warn_once(f"unmetered:{why}", "[pontive] an LLM call to %s was sent unmetered: %s", url, why)
 
 
 def _fingerprint(request: Any, content: bytes) -> str:
+    """A call's method, URL and body, which its retry repeats."""
     digest = hashlib.sha256()
-    for part in (request.method, str(request.url), request.headers.get("idempotency-key", "")):
+    for part in (request.method, str(request.url)):
         digest.update(part.encode())
         digest.update(b"\0")
     digest.update(content)
@@ -87,7 +93,8 @@ class _Prepared:
     def __init__(self, module: ModuleType, request: Any, content: bytes, bound: Bound, call: wire.Call) -> None:
         self.call = call
         self.bound = bound
-        self.attempt = bound.attempts.take(_fingerprint(request, content), _retry_count(request), _new_id)
+        fingerprint = _fingerprint(request, content)
+        self.attempt = bound.attempts.take(fingerprint, str(request.url), call.body, _new_id)
         self.countable = engine.countable(call)
         if call.rewritten:
             headers = [(k, v) for k, v in request.headers.multi_items() if k.lower() != "content-length"]
@@ -131,19 +138,20 @@ class _Prepared:
         return req
 
     def counted(self, status: int, body: bytes) -> int | None:
-        """A count endpoint's answer: the count, or None, a ``404`` remembered for the base URL."""
-        if status == 404:
-            engine.count_refused(self.call.base_url)
+        """A count endpoint's answer: the count, or None; a ``404`` or ``405`` remembered for the process."""
+        if status in (404, 405):
+            assert self.call.count_url is not None
+            engine.count_refused(self.call.count_url)
             return None
-        if status != 200:
+        if not 200 <= status < 300:
             return None
         try:
             parsed = json.loads(body)
         except ValueError:
             return None
         tokens = parsed.get("input_tokens") if isinstance(parsed, dict) else None
-        if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
-            return tokens
+        if isinstance(tokens, (int, float)) and not isinstance(tokens, bool) and 0 <= tokens < float("inf"):
+            return max(1, math.ceil(tokens))
         return None
 
     def apply(self, effect: engine.Effect) -> None:
@@ -151,30 +159,49 @@ class _Prepared:
         if isinstance(effect, engine.Release):
             self.bound.release(self.attempt, effect.hold_id, effect.expires_at)
         elif isinstance(effect, engine.ReleaseTransaction):
+            # A hold whose answer was lost: a retry takes {id}-r{n} until its release lands.
+            self.attempt.failed()
             self.bound.release_transaction(self.attempt)
 
+    def proceeding(self, plan: engine.Plan) -> None:
+        if plan.sink == "closed":
+            _warn_once(
+                f"closed:{plan.transaction_id}",
+                "[pontive] transaction %s was already settled or expired; the call is sent and not paid again",
+                plan.transaction_id,
+            )
+
     def failed(self, plan: engine.Plan) -> None:
-        """The provider did not answer with a 2xx: the hold is released."""
+        """The provider did not answer with a 2xx: the hold is released, and a retry told apart."""
         try:
-            if plan.hold_id is not None:
+            self.attempt.failed()
+            if plan.sink == "hold":
+                assert plan.hold_id is not None
                 self.bound.release(self.attempt, plan.hold_id, plan.expires_at)
-            else:
+            elif plan.sink == "late":
+                # A hold may have landed before billing stopped answering.
                 self.bound.release_transaction(self.attempt)
+            else:
+                self.attempt.released()
         except Exception:
             _logger.exception("[pontive] the hold of transaction %s was not released", plan.transaction_id)
 
     def finished(self, plan: engine.Plan, seen: wire.Observation, request_id: str | None) -> None:
         """The answer ended, read or cut short: settle from its usage, off the response path."""
         try:
+            if plan.sink == "closed":
+                return
             lines = engine.settle_lines(self.call, self.bound.options, plan, seen, request_id)
-            if plan.hold_id is None:
+            if plan.sink == "late":
                 if lines:
-                    self.bound.write_late(self.attempt, engine.late_lines(lines, self.bound.options))
+                    self.bound.write_late(self.attempt, plan.lines, lines)
                 else:
                     self.bound.release_transaction(self.attempt)
             elif lines:
+                assert plan.hold_id is not None
                 self.bound.settle(self.attempt, plan.hold_id, plan.expires_at, lines)
             else:
+                assert plan.hold_id is not None
                 self.bound.release(self.attempt, plan.hold_id, plan.expires_at)
         except Exception:
             _logger.exception("[pontive] the hold of transaction %s was not settled", plan.transaction_id)
@@ -186,9 +213,7 @@ def _metered(request: Any, strict: bool, asynchronous: bool) -> Bound | None:
         return None
     bound = current.get()
     if bound is None:
-        if strict:
-            raise engine.provider_safe(MeteredCallRefusedError("unbound"))
-        _warn_unbound(f"{request.url.scheme}://{request.url.host}{request.url.path}")
+        _unmetered(request, UNBOUND, strict)
         return None
     if bound.asynchronous != asynchronous:
         kind = "an async" if asynchronous else "a sync"
@@ -286,10 +311,17 @@ def _make(module: ModuleType) -> tuple[type, type]:
                 return self.inner.handle_request(request)
             content = request.read()
             call = wire.read(str(request.url), content, bound.options.default_max_output_tokens)
+            if isinstance(call, str):
+                _unmetered(request, call, self.strict)
+                call = None
             if call is None:
                 return self.inner.handle_request(request)
-            prepared = _Prepared(module, request, content, bound, call)
+            try:
+                prepared = _Prepared(module, request, content, bound, call)
+            except Exception as err:
+                raise engine.provider_safe(err)  # noqa: B904 — a transaction_id refused, as raised
             plan = self._decide(prepared, bound)  # type: ignore[arg-type]
+            prepared.proceeding(plan)
             try:
                 response = self.inner.handle_request(prepared.request)
             except BaseException:
@@ -298,6 +330,7 @@ def _make(module: ModuleType) -> tuple[type, type]:
             if not 200 <= response.status_code < 300:
                 prepared.failed(plan)
                 return response
+            prepared.attempt.succeeded()
             body = _preloaded(response)
             if body is not None:
                 _read_whole(prepared, plan, response, body)
@@ -360,10 +393,17 @@ def _make(module: ModuleType) -> tuple[type, type]:
                 return await self.inner.handle_async_request(request)
             content = await request.aread()
             call = wire.read(str(request.url), content, bound.options.default_max_output_tokens)
+            if isinstance(call, str):
+                _unmetered(request, call, self.strict)
+                call = None
             if call is None:
                 return await self.inner.handle_async_request(request)
-            prepared = _Prepared(module, request, content, bound, call)
+            try:
+                prepared = _Prepared(module, request, content, bound, call)
+            except Exception as err:
+                raise engine.provider_safe(err)  # noqa: B904 — a transaction_id refused, as raised
             plan = await self._decide(prepared, bound)  # type: ignore[arg-type]
+            prepared.proceeding(plan)
             try:
                 response = await self.inner.handle_async_request(prepared.request)
             except BaseException:
@@ -372,6 +412,7 @@ def _make(module: ModuleType) -> tuple[type, type]:
             if not 200 <= response.status_code < 300:
                 prepared.failed(plan)
                 return response
+            prepared.attempt.succeeded()
             body = _preloaded(response)
             if body is not None:
                 _read_whole(prepared, plan, response, body)

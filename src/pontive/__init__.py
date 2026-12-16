@@ -36,6 +36,7 @@ from .errors import (
     PontiveError,
     TokenEndpointError,
     TransactionIdRequiredError,
+    UnmeteredCallError,
 )
 from .http import AuthRequest, AuthResponse
 from .management import AsyncPontive, Pontive
@@ -119,6 +120,7 @@ __all__ = [
     "ThirdPartyClient",
     "TokenEndpointError",
     "TransactionIdRequiredError",
+    "UnmeteredCallError",
     "__version__",
     "ai",
     "bearer_token",

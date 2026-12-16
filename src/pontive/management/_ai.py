@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, cast
 from .._meter import engine
 from .._meter.clients import async_http_client, http_client
 from .._meter.context import Bound, current
-from .._meter.engine import Attempt, Attempts, CountTokens, Features, Options, Payer
+from .._meter.engine import Attempt, Attempts, CountTokens, Features, MeteredRequest, Options, Payer
 from ..resource_server import Principal
 from ._decisions import (
     _NO_RETRIES,
@@ -107,7 +107,7 @@ class _BoundBase:
         self,
         payer: Payer,
         options: Options,
-        transaction_id: str | Callable[[], str] | None,
+        transaction_id: str | Callable[[MeteredRequest], str] | None,
         memory: OnUnavailable,
         on_settle_error: SettleErrorHandler | None,
     ) -> None:
@@ -143,12 +143,18 @@ class _BoundBase:
         tid = attempt.transaction_id
 
         def fail(err: Exception) -> None:
+            if action != "settle":
+                attempt.released()  # given up: a retry decides afresh under the id
             _report_settle(handler, _settle_failure(action, hold_id, tid, lines, err))
 
         return _Job(key=key, run=run, fail=fail, until=_until(expires_at))
 
-    def _late_body(self, attempt: Attempt, lines: list[dict[str, Any]]) -> CreateHoldRequest:
-        return cast("CreateHoldRequest", engine.hold_body(attempt.transaction_id, lines, self.options, self.payer))
+    def _late(
+        self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]
+    ) -> tuple[CreateHoldRequest, list[SettleLineInput]]:
+        """The hold the call would have made, and the settle of its usage, for the late write."""
+        hold = cast("CreateHoldRequest", engine.hold_body(attempt.transaction_id, held, self.options, self.payer))
+        return hold, cast("list[SettleLineInput]", lines)
 
     def _by_transaction(self, attempt: Attempt) -> ReleaseHoldByTransactionRequest | None:
         try:
@@ -170,7 +176,7 @@ class _SyncBound(_BoundBase):
         ai: AI,
         payer: Payer,
         options: Options,
-        transaction_id: str | Callable[[], str] | None,
+        transaction_id: str | Callable[[MeteredRequest], str] | None,
         on_settle_error: SettleErrorHandler | None,
     ) -> None:
         super().__init__(payer, options, transaction_id, ai._memory, on_settle_error)
@@ -238,11 +244,8 @@ class _SyncBound(_BoundBase):
         key = f"release:{attempt.transaction_id}"
         self._background.submit(self._job(key, run, "release_by_transaction", attempt, None, None, None))
 
-    def write_late(self, attempt: Attempt, lines: list[dict[str, Any]]) -> None:
-        hold = self._late_body(attempt, lines)
-        settled = cast(
-            "list[SettleLineInput]", [{k: v for k, v in line.items() if k != "event_type"} for line in lines]
-        )
+    def write_late(self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]) -> None:
+        hold, settled = self._late(attempt, held, lines)
         entitlements = self._ai._entitlements
         key = f"late:{attempt.transaction_id}"
         self._background.submit(
@@ -260,7 +263,7 @@ class _AsyncBound(_BoundBase):
         ai: AsyncAI,
         payer: Payer,
         options: Options,
-        transaction_id: str | Callable[[], str] | None,
+        transaction_id: str | Callable[[MeteredRequest], str] | None,
         on_settle_error: SettleErrorHandler | None,
     ) -> None:
         super().__init__(payer, options, transaction_id, ai._memory, on_settle_error)
@@ -324,11 +327,8 @@ class _AsyncBound(_BoundBase):
         key = f"release:{attempt.transaction_id}"
         self._background.submit(self._job(key, run, "release_by_transaction", attempt, None, None, None))
 
-    def write_late(self, attempt: Attempt, lines: list[dict[str, Any]]) -> None:
-        hold = self._late_body(attempt, lines)
-        settled = cast(
-            "list[SettleLineInput]", [{k: v for k, v in line.items() if k != "event_type"} for line in lines]
-        )
+    def write_late(self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]) -> None:
+        hold, settled = self._late(attempt, held, lines)
         entitlements = self._ai._entitlements
 
         async def run() -> None:
@@ -386,27 +386,27 @@ class _MeterBase:
         feature: str | Features | None,
         preset: str | None,
         key_prefix: str | None,
-        event_type: str | None,
+        transaction_id: str | Callable[[MeteredRequest], str] | None,
         properties: Mapping[str, PropertyValue] | None,
         hold_ttl: int | None,
         default_max_output_tokens: int,
         count_tokens: CountTokens,
         count_margin: float,
         estimate_divisor: float,
-        part_allowance: int,
+        estimate_part_tokens: int,
     ) -> Options:
+        Attempts(transaction_id)  # checks it now, not at the first call
         return engine.options(
             feature=feature,
             preset=preset,
             key_prefix=key_prefix,
-            event_type=event_type,
             properties=properties,
             hold_ttl=hold_ttl,
             default_max_output_tokens=default_max_output_tokens,
             count_tokens=count_tokens,
             count_margin=count_margin,
             estimate_divisor=estimate_divisor,
-            part_allowance=part_allowance,
+            estimate_part_tokens=estimate_part_tokens,
         )
 
 
@@ -423,30 +423,32 @@ class Meter(_MeterBase):
         feature: str | Features | None = None,
         preset: str | None = None,
         key_prefix: str | None = None,
-        transaction_id: str | Callable[[], str] | None = None,
+        transaction_id: str | Callable[[MeteredRequest], str] | None = None,
         properties: Mapping[str, PropertyValue] | None = None,
-        event_type: str | None = None,
         hold_ttl: int | None = None,
         default_max_output_tokens: int = 4096,
         count_tokens: CountTokens = "near_limit",
         count_margin: float = 0.5,
         estimate_divisor: float = 3,
-        part_allowance: int = 4800,
+        estimate_part_tokens: int = 1600,
         on_settle_error: SettleErrorHandler | None = None,
     ) -> Binding:
         """
         A binding to enter around the LLM calls it pays for (pontive-spec 57 §7.3, §7.4).
 
-        :param feature: The feature every token is held against, or a :class:`~pontive.ai.Features`
-            naming one per token type: ``input`` and ``output``, and ``cached_input`` and
-            ``cache_write``, which otherwise go to ``input``.
-        :param preset: ``"ai_credits_starter"``: the AI starter template's features and its
-            ``llm_call`` event type, each key after ``key_prefix`` when the template was rendered with one.
-        :param transaction_id: Each call's transaction id. Default: a new one per call. A string is
-            the first call's, and the n-th call's is ``{transaction_id}.{n}``; a function is called once
-            per call. A provider SDK's retry of a call keeps its id.
-        :param properties: Added to every hold and settle line's properties.
-        :param event_type: The lines' event type. Default ``llm_call``.
+        :param feature: The feature every input and output token is held on, or a
+            :class:`~pontive.ai.Features` naming one per token type: ``input``, ``output``,
+            ``cached_input`` and ``cache_write``, which are otherwise settled as ``input``, and
+            ``requests``, one per call. With ``preset``, merged over the preset's.
+        :param preset: ``"ai_credits_starter"``: the AI starter template's four token features.
+        :param key_prefix: The ``key_prefix`` the template was rendered with: the preset's features
+            and the lines' ``llm_call`` event type are ``{key_prefix}_{key}``, as billing renders them.
+        :param transaction_id: Each call's transaction id, at most 120 printable ASCII characters.
+            Default: ``llm_`` and a new UUID per call. A string is the first call's, and the n-th
+            call's is ``{transaction_id}.{n}``; a function is given each call's
+            :class:`~pontive.ai.MeteredRequest`. A retry of a failed call keeps its id.
+        :param properties: Added to every line's usage event. ``provider`` may be replaced, for a
+            gateway; ``model`` is always the call's.
         :param hold_ttl: Seconds an unsettled hold lives, 30 to 3,600, before it is charged its held
             amounts. Default: billing's, ten minutes.
         :param default_max_output_tokens: The output held when a request sets no ``max_tokens`` or
@@ -457,7 +459,7 @@ class Meter(_MeterBase):
         :param count_margin: The hold's ``estimate_margin``: ``near_limit`` is answered when one and a
             half times the estimated input, by default, would not fit.
         :param estimate_divisor: The estimate's UTF-8 bytes per token.
-        :param part_allowance: The tokens an image, file or audio part is estimated at.
+        :param estimate_part_tokens: The tokens an image, file, document or audio part is estimated at.
         :param on_settle_error: Receives this binding's settles and releases billing never took.
             Default: the client's ``on_settle_error``.
         """
@@ -465,14 +467,14 @@ class Meter(_MeterBase):
             feature,
             preset,
             key_prefix,
-            event_type,
+            transaction_id,
             properties,
             hold_ttl,
             default_max_output_tokens,
             count_tokens,
             count_margin,
             estimate_divisor,
-            part_allowance,
+            estimate_part_tokens,
         )
         handler = on_settle_error or self._ai._decisions._on_settle_error
         return Binding(lambda: _SyncBound(self._ai, self._payer, options, transaction_id, handler))
@@ -491,15 +493,14 @@ class AsyncMeter(_MeterBase):
         feature: str | Features | None = None,
         preset: str | None = None,
         key_prefix: str | None = None,
-        transaction_id: str | Callable[[], str] | None = None,
+        transaction_id: str | Callable[[MeteredRequest], str] | None = None,
         properties: Mapping[str, PropertyValue] | None = None,
-        event_type: str | None = None,
         hold_ttl: int | None = None,
         default_max_output_tokens: int = 4096,
         count_tokens: CountTokens = "near_limit",
         count_margin: float = 0.5,
         estimate_divisor: float = 3,
-        part_allowance: int = 4800,
+        estimate_part_tokens: int = 1600,
         on_settle_error: SettleErrorHandler | None = None,
     ) -> Binding:
         """As :meth:`Meter.bind`."""
@@ -507,14 +508,14 @@ class AsyncMeter(_MeterBase):
             feature,
             preset,
             key_prefix,
-            event_type,
+            transaction_id,
             properties,
             hold_ttl,
             default_max_output_tokens,
             count_tokens,
             count_margin,
             estimate_divisor,
-            part_allowance,
+            estimate_part_tokens,
         )
         handler = on_settle_error or self._ai._decisions._on_settle_error
         return Binding(lambda: _AsyncBound(self._ai, self._payer, options, transaction_id, handler))

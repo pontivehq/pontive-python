@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from .http import AuthResponse
 
@@ -348,7 +348,24 @@ class EntitlementRefusedError(PontiveError):
 
 
 #: Why a metered LLM call is refused besides billing's own reasons (pontive-spec 57 §7.3, §7.4).
-_METER_STATUS = {"entitlement_unavailable": 503, "hold_limit_reached": 429, "unbound": 500}
+_METER_STATUS = {"entitlement_unavailable": 503, "hold_limit_reached": 429}
+
+_E = TypeVar("_E", bound=BaseException)
+
+
+def _in_chain(err: BaseException | None, kind: type[_E]) -> _E | None:
+    """An error of ``kind`` in ``err`` or its cause and context, as a wrapper leaves it."""
+    seen: set[int] = set()
+    todo = [err]
+    while todo:
+        e = todo.pop(0)
+        if e is None or id(e) in seen or len(seen) >= 16:
+            continue
+        if isinstance(e, kind):
+            return e
+        seen.add(id(e))
+        todo += [e.__cause__, e.__context__]
+    return None
 
 
 class MeteredCallRefusedError(EntitlementRefusedError):
@@ -363,18 +380,36 @@ class MeteredCallRefusedError(EntitlementRefusedError):
       :attr:`feature` the line's feature;
     - ``entitlement_unavailable``: billing did not answer, and the features'
       last ``on_unavailable`` did not allow the call;
-    - ``hold_limit_reached``: the Customer holds as many open holds as billing allows;
-    - ``unbound``: a ``strict`` client's call made outside any binding.
+    - ``hold_limit_reached``: the Customer holds as many open holds as billing allows.
 
     :attr:`decision` is billing's answer to the hold, when it gave one, and
-    :attr:`warnings` its warnings. Raised through the provider's SDK, which
-    neither wraps nor retries it. :meth:`to_response` is the ``402`` an HTTP
-    API answers for billing's reasons, a ``503``, ``429`` or ``500`` for the others.
+    :attr:`warnings` its warnings. :meth:`to_response` is the ``402`` an HTTP
+    API answers for billing's reasons, a ``503`` or ``429`` for the others.
+
+    It is raised through the provider's SDK as an instance of that SDK's own
+    error too, which the ``anthropic`` and ``openai`` SDKs pass on as it is,
+    without retrying it. A library that wraps their errors leaves it in the
+    cause or context, where :meth:`from_error` finds it::
+
+        try:
+            message = anthropic.messages.create(model=model, max_tokens=1024, messages=messages)
+        except Exception as err:
+            refused = MeteredCallRefusedError.from_error(err)
+            if refused is None:
+                raise
+            return out_of_credits(refused.reason, refused.limit)
     """
 
     def __init__(
-        self, reason: str, decision: Mapping[str, Any] | None = None, *, retry_after: float | None = None
+        self,
+        reason: str,
+        decision: Mapping[str, Any] | None = None,
+        *,
+        retry_after: float | None = None,
+        transaction_id: str | None = None,
     ) -> None:
+        #: The call's transaction id.
+        self.transaction_id = transaction_id
         #: Billing's answer to the hold, or ``{}`` when there was none.
         self.decision: dict[str, Any] = _coarse(decision or {})
         #: Why the call was refused.
@@ -398,9 +433,39 @@ class MeteredCallRefusedError(EntitlementRefusedError):
             out["retry-after"] = str(max(int(-(-self.retry_after // 1)), 0))
         return out
 
+    @classmethod
+    def from_error(cls, err: BaseException | None) -> MeteredCallRefusedError | None:
+        """The refusal in ``err``, or in its cause or context; None when there is none."""
+        return _in_chain(err, cls)
+
     def to_response(self) -> AuthResponse:
         return AuthResponse(
             _METER_STATUS.get(self.reason, 402),
             [("content-type", "application/json"), *self.headers().items()],
             json.dumps(self.body()).encode(),
         )
+
+
+class UnmeteredCallError(PontiveError):
+    """
+    A ``strict`` metered client's request on a metered path that it could not
+    meter, so did not send (``pontive.ai``, pontive-spec 57 §7.3): made
+    outside any binding, or with a body that is not a JSON object or names no
+    model. Without ``strict`` such a request is sent unmetered, with a
+    warning the first time. Raised through the provider's SDK as
+    :class:`MeteredCallRefusedError` is.
+    """
+
+    code = "unmetered_call"
+
+    def __init__(self, why: str, url: str) -> None:
+        #: Why the request could not be metered.
+        self.why = why
+        #: The request's URL.
+        self.url = url
+        super().__init__(f"pontive: strict: the LLM call to {url} was not sent: {why}")
+
+    @classmethod
+    def from_error(cls, err: BaseException | None) -> UnmeteredCallError | None:
+        """The error in ``err``, or in its cause or context; None when there is none."""
+        return _in_chain(err, cls)

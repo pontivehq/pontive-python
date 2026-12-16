@@ -4,26 +4,33 @@ for the sync and async transports: :func:`decide` is a generator that yields
 the billing and count requests it needs, which each transport sends its own
 way and answers.
 
-1. Hold the input at its estimate, marked ``estimated``, and the output at
-   ``max_tokens``, with ``estimate_margin``.
+1. Hold a line for every feature the binding names: the input at its
+   estimate, marked ``estimated``; cached input and cache writes at 1, marked
+   ``estimated``, so a settle may name them; the output at ``max_tokens``;
+   requests at 1. The hold carries ``estimate_margin``.
 2. Count with the provider's free endpoint only when the hold is refused for
    an amount or allowed ``near_limit``, or always when the binding says;
-   then hold again under the same transaction id with the count.
+   then hold again under the same transaction id with the count. A count at
+   or above a refused estimate is not held again.
 3. Refused in the end: release any hold still held, and raise before the
    provider is called.
-4. Billing unanswered: the features' last ``on_unavailable``.
+4. Billing unanswered: the features' last ``on_unavailable``; denied, the
+   hold whose answer was lost is released by its transaction id.
 
-The settle is read from the answer's usage, one line per non-zero token type.
+The settle is read from the answer's usage, one line per token type with a
+feature and a quantity above zero, in the hold's order.
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypedDict
+from urllib.parse import urlsplit, urlunsplit
 
 from ..errors import MeteredCallRefusedError
 from ..management._core import backoff
@@ -47,32 +54,58 @@ AMOUNT_REASONS = frozenset({"allowance_exhausted", "balance_exhausted", "actor_l
 #: Seconds a hold may take in all, ``consume_busy`` retries included.
 HOLD_DEADLINE = 10.0
 
+#: A transaction id: ``{transaction_id}:{n}`` must fit billing's 128 characters.
+TRANSACTION_ID = re.compile(r"[\x21-\x7e]{1,120}")
+
+#: Seconds a failed attempt is remembered for its retry, and the most remembered.
+RETRY_WINDOW = 60.0
+MAX_REMEMBERED = 256
+
+#: The event type of every line, after any ``key_prefix``: the AI starter template's (57 §7.1).
+EVENT_TYPE = "llm_call"
+
 
 class Features(TypedDict, total=False):
     """
-    The feature each token type is held and settled against. ``input`` and
-    ``output`` are required; cached input and cache writes go to ``input``
-    when they have no feature of their own.
+    The feature each token type is held and settled on (57 §7.1, §7.4). A
+    token type without a feature of its own is not a line: cached input and
+    cache writes are settled as ``input``, and output or requests not named
+    are not metered.
     """
 
+    #: Input tokens: uncached, and cached and cache-write input when those have no feature of their own.
     input: str
+    #: Output tokens, reasoning included, as the providers bill them.
     output: str
+    #: Input read from the provider's prompt cache.
     cached_input: str
+    #: Input written to the provider's prompt cache.
     cache_write: str
+    #: One per call, on a ``count`` meter: the template's ``ai_requests``, of which Free allows 50 a month.
+    requests: str
 
 
-#: The AI starter template's features and event type (57 §7.1), before any ``key_prefix``.
-PRESETS: dict[str, tuple[Features, str]] = {
-    "ai_credits_starter": (
-        {
-            "input": "llm_input_tokens",
-            "cached_input": "llm_cached_input_tokens",
-            "cache_write": "llm_cache_write_tokens",
-            "output": "llm_output_tokens",
-        },
-        "llm_call",
-    ),
+Role = Literal["input", "cached_input", "cache_write", "output", "requests"]
+
+#: The token types, in the order a hold and a settle name their lines.
+ROLES: tuple[Role, ...] = ("input", "cached_input", "cache_write", "output", "requests")
+
+#: Named feature sets. ``ai_credits_starter`` is the AI starter template's four token features
+#: (57 §7.1). Its ``ai_requests`` is left out, since a package without that feature would refuse
+#: every call ``not_entitled``: add it with ``bind(preset="ai_credits_starter", feature={"requests": "ai_requests"})``.
+PRESETS: dict[str, Features] = {
+    "ai_credits_starter": {
+        "input": "llm_input_tokens",
+        "cached_input": "llm_cached_input_tokens",
+        "cache_write": "llm_cache_write_tokens",
+        "output": "llm_output_tokens",
+    },
 }
+
+
+def join_key(prefix: str | None, name: str) -> str:
+    """A key under a catalog template's ``key_prefix``, as billing renders it: ``{prefix}_{name}``."""
+    return f"{prefix.rstrip('_')}_{name}" if prefix else name
 
 
 @dataclass(frozen=True)
@@ -87,7 +120,7 @@ class Options:
     count_tokens: CountTokens
     count_margin: float
     estimate_divisor: float
-    part_allowance: int
+    estimate_part_tokens: int
 
 
 def options(
@@ -95,54 +128,63 @@ def options(
     feature: str | Features | None,
     preset: str | None,
     key_prefix: str | None,
-    event_type: str | None,
     properties: Mapping[str, PropertyValue] | None,
     hold_ttl: int | None,
     default_max_output_tokens: int,
     count_tokens: CountTokens,
     count_margin: float,
     estimate_divisor: float,
-    part_allowance: int,
+    estimate_part_tokens: int,
 ) -> Options:
-    if (feature is None) == (preset is None):
-        raise ValueError("pontive: bind takes a feature, or a preset such as 'ai_credits_starter', not both")
+    features = Features()
     if preset is not None:
         if preset not in PRESETS:
             raise ValueError(f"pontive: no preset {preset!r}; there is {', '.join(sorted(PRESETS))}")
-        named, preset_event = PRESETS[preset]
-        prefix = key_prefix or ""
-        features = Features()
-        for kind in ("input", "output", "cached_input", "cache_write"):
-            if named.get(kind):
-                features[kind] = prefix + named[kind]
-        event_type = event_type or prefix + preset_event
-    elif isinstance(feature, str):
-        if not feature:
-            raise ValueError("pontive: a feature key is a non-empty string")
-        features = {"input": feature, "output": feature}
+        for role in ROLES:
+            name = PRESETS[preset].get(role)
+            if name:
+                features[role] = join_key(key_prefix, name)
+    own: Mapping[str, object]
+    if isinstance(feature, str):
+        own = {"input": feature, "output": feature}
+    elif feature is None:
+        own = {}
+    elif isinstance(feature, Mapping):
+        own = feature
     else:
-        assert feature is not None
-        features = Features(**{k: v for k, v in feature.items() if v})  # type: ignore[typeddict-item]
-        if not features.get("input") or not features.get("output"):
-            raise ValueError("pontive: a binding's features name at least input and output")
+        raise TypeError("pontive: feature is a feature key, or a Features naming one per token type")
+    unknown = set(own) - set(ROLES)
+    if unknown:
+        raise ValueError(f"pontive: feature has no token type {sorted(unknown)[0]!r}; there is {', '.join(ROLES)}")
+    for role in ROLES:
+        value = own.get(role)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"pontive: feature {role!r} is a feature key")
+        features[role] = value
+    if not (features.get("input") or features.get("output") or features.get("requests")):
+        raise ValueError(
+            "pontive: bind needs a feature or a preset such as 'ai_credits_starter': the features the calls are held on"
+        )
     if count_tokens not in ("near_limit", "always", "never"):
         raise ValueError("pontive: count_tokens is 'near_limit', 'always' or 'never'")
-    if not count_margin >= 0:
+    if not 0 <= count_margin < float("inf"):
         raise ValueError("pontive: count_margin is zero or more")
-    if not estimate_divisor > 0 or part_allowance < 0 or default_max_output_tokens < 1:
-        raise ValueError(
-            "pontive: estimate_divisor is above zero, part_allowance zero or more, and an output at least 1"
-        )
+    if not estimate_divisor > 0:
+        raise ValueError("pontive: estimate_divisor is above zero")
+    if estimate_part_tokens < 0 or default_max_output_tokens < 1:
+        raise ValueError("pontive: estimate_part_tokens is zero or more, and default_max_output_tokens at least 1")
     return Options(
         features=features,
-        event_type=event_type or "llm_call",
+        event_type=join_key(key_prefix, EVENT_TYPE),
         properties=dict(properties or {}),
         hold_ttl=hold_ttl,
         default_max_output_tokens=default_max_output_tokens,
         count_tokens=count_tokens,
         count_margin=count_margin,
         estimate_divisor=estimate_divisor,
-        part_allowance=part_allowance,
+        estimate_part_tokens=estimate_part_tokens,
     )
 
 
@@ -178,10 +220,14 @@ class Release:
 
 @dataclass
 class ReleaseTransaction:
-    """The transaction's hold, if a hold billing did not answer for landed."""
+    """A hold whose answer billing lost, released by its transaction id off the response path."""
 
 
 Effect = Hold | Count | Sleep | Release | ReleaseTransaction
+
+#: Where a call's usage goes: its hold; a late write, after billing did not answer and
+#: ``on_unavailable`` allowed it; or nowhere, a transaction billing had already closed.
+Sink = Literal["hold", "late", "closed"]
 
 
 @dataclass
@@ -189,18 +235,15 @@ class Plan:
     """The hold a call goes ahead under."""
 
     transaction_id: str
-    #: None when billing did not answer and every feature's ``on_unavailable`` allowed the call.
+    sink: Sink
+    #: The hold's id and expiry, for the ``hold`` sink.
     hold_id: str | None
     expires_at: str | None
-    #: The lines as held, to settle at should the answer give no usage.
+    #: The lines as held, or, for the ``late`` sink, as they are held after the call.
     lines: list[dict[str, Any]]
     #: The input as held: the count, or the estimate.
     input_tokens: int
     estimated: bool
-
-    @property
-    def unpaid(self) -> bool:
-        return self.hold_id is None
 
 
 @dataclass
@@ -225,53 +268,43 @@ class Payer:
 # --- the hold --------------------------------------------------------------------------
 
 
-def _feature_of(features: Features, kind: str) -> str:
-    own = features.get(kind)
-    return own if isinstance(own, str) and own else features["input"]
-
-
 def hold_lines(call: wire.Call, opts: Options, input_tokens: int, estimated: bool) -> list[dict[str, Any]]:
     """
-    The hold's lines: input at ``input_tokens``, output at the most the call
-    can take, and cached input and cache writes, when they have features of
-    their own, at 1, so a settle may name them. Lines of one feature are one.
+    The hold's lines, one per token type with a feature: input at
+    ``input_tokens``; cached input and cache writes at 1, marked
+    ``estimated``, since billing settles only a line the hold has; output at
+    the most the call can take; requests at 1.
     """
-    features = opts.features
-    wanted: list[tuple[str, int, bool]] = [(features["input"], input_tokens, estimated)]
-    if call.kind != "embeddings":
-        for kind in ("cached_input", "cache_write"):
-            if features.get(kind):
-                wanted.append((_feature_of(features, kind), 1, False))
-        wanted.append((features["output"], call.max_output or 0, False))
-    properties: dict[str, PropertyValue] = {**opts.properties, "provider": call.provider}
-    if call.model:
-        properties["model"] = call.model
-    merged: dict[str, dict[str, Any]] = {}
-    for feature, quantity, is_estimate in wanted:
-        line = merged.get(feature)
-        if line is None:
-            line = merged[feature] = {
-                "feature": feature,
-                "quantity": 0,
-                "event_type": opts.event_type,
-                "properties": dict(properties),
-            }
-        line["quantity"] += quantity
+    properties: dict[str, PropertyValue] = {**opts.properties}
+    properties.setdefault("provider", call.provider)  # a gateway's caller may name its own
+    properties["model"] = call.model
+    wanted = {
+        "input": (input_tokens, estimated),
+        "cached_input": (1, True),
+        "cache_write": (1, True),
+        "output": (call.max_output, False),
+        "requests": (1, False),
+    }
+    lines = []
+    for role in ROLES:
+        feature = opts.features.get(role)
+        quantity, is_estimate = wanted[role]
+        if not feature or quantity <= 0:
+            continue
+        line: dict[str, Any] = {"feature": feature, "quantity": str(quantity)}
         if is_estimate:
             line["estimated"] = True
-    out = []
-    for line in merged.values():
-        line["quantity"] = str(max(line["quantity"], 1))
-        out.append(line)
-    return out
+        line["event_type"] = opts.event_type
+        line["properties"] = dict(properties)
+        lines.append(line)
+    return lines
 
 
 def hold_body(tid: str, lines: list[dict[str, Any]], opts: Options, payer: Payer) -> dict[str, Any]:
     body: dict[str, Any] = {**payer.fields(), "transaction_id": tid, "lines": lines}
     if opts.hold_ttl is not None:
         body["ttl"] = opts.hold_ttl
-    if any(line.get("estimated") for line in lines):
-        body["estimate_margin"] = _decimal(opts.count_margin)
+    body["estimate_margin"] = _decimal(opts.count_margin)
     for key in ("actor", "on_behalf_of", "third_party_client_id", "via"):
         if key in payer.attribution:
             value = payer.attribution[key]
@@ -296,7 +329,9 @@ def _hold(body: dict[str, Any], started: float) -> Generator[Effect, Any, dict[s
             answer = yield Hold(body)
         except RateLimitError as err:
             if err.code == "hold_limit_reached":
-                raise MeteredCallRefusedError("hold_limit_reached", retry_after=err.retry_after) from err
+                raise MeteredCallRefusedError(
+                    "hold_limit_reached", retry_after=err.retry_after, transaction_id=body.get("transaction_id")
+                ) from err
             wait = err.retry_after if err.retry_after is not None else backoff(attempt)
             spent = max(time.monotonic() - started, slept)
             if spent + wait > HOLD_DEADLINE:
@@ -314,19 +349,26 @@ def _hold(body: dict[str, Any], started: float) -> Generator[Effect, Any, dict[s
         return answer if isinstance(answer, dict) else {}
 
 
-def _held(answer: Mapping[str, Any]) -> tuple[str, str | None] | None:
+def _refusal(answer: Mapping[str, Any], tid: str) -> MeteredCallRefusedError:
+    reason = answer.get("reason")
+    return MeteredCallRefusedError(
+        reason if isinstance(reason, str) and reason else "not_entitled", answer, transaction_id=tid
+    )
+
+
+def _hold_of(answer: Mapping[str, Any]) -> tuple[str, str | None, str | None] | None:
+    """An allowed answer's hold: its id, expiry and status."""
     hold = answer.get("hold")
-    if answer.get("allowed") is not True or not isinstance(hold, dict):
+    if not isinstance(hold, dict):
         return None
-    hold_id, expires_at = hold.get("hold_id"), hold.get("expires_at")
+    hold_id, expires_at, status = hold.get("hold_id"), hold.get("expires_at"), hold.get("status")
     if not isinstance(hold_id, str) or not hold_id:
         return None
-    return hold_id, expires_at if isinstance(expires_at, str) else None
-
-
-def _refusal(answer: Mapping[str, Any]) -> MeteredCallRefusedError:
-    reason = answer.get("reason")
-    return MeteredCallRefusedError(reason if isinstance(reason, str) and reason else "not_entitled", answer)
+    return (
+        hold_id,
+        expires_at if isinstance(expires_at, str) else None,
+        status if isinstance(status, str) else None,
+    )
 
 
 def decide(
@@ -345,12 +387,14 @@ def decide(
     request; ``proceeds`` whether the features' last ``on_unavailable`` allows it.
     """
     started = time.monotonic()
-    estimate = call.estimate(opts.estimate_divisor, opts.part_allowance)
-    can_count = countable and opts.count_tokens != "never"
-    tokens, estimated = estimate, True
-    if can_count and opts.count_tokens == "always":
+    tokens = call.estimate(opts.estimate_divisor, opts.estimate_part_tokens)
+    estimated = call.estimated
+
+    def can_count() -> bool:
+        return estimated and countable and opts.count_tokens != "never"
+
+    if opts.count_tokens == "always" and can_count():
         counted = yield Count(call)
-        can_count = False
         if counted is not None:
             tokens, estimated = counted, False
 
@@ -358,43 +402,54 @@ def decide(
     try:
         answer = yield from _hold(hold_body(tid, lines, opts, payer), started)
     except _Unanswered as err:
-        if proceeds([line["feature"] for line in lines]):
-            return Plan(tid, None, None, lines, tokens, estimated)
+        if proceeds(list(dict.fromkeys(line["feature"] for line in lines))):
+            return Plan(tid, "late", None, None, lines, tokens, estimated)
         # The hold may have landed with its answer lost: it is released, not left to expire.
         yield ReleaseTransaction()
-        raise MeteredCallRefusedError("entitlement_unavailable") from err.__cause__
+        raise MeteredCallRefusedError("entitlement_unavailable", transaction_id=tid) from err.__cause__
     learn(answer)
-    held = _held(answer)
 
-    if held is not None and not (answer.get("near_limit") is True and estimated and can_count):
-        return Plan(tid, held[0], held[1], lines, tokens, estimated)
-    if held is None and not (estimated and can_count and answer.get("reason") in AMOUNT_REASONS):
-        raise _refusal(answer)
+    # Count, then hold again: near the limit, or refused for an amount (57 §7.4, step 2).
+    allowed = answer.get("allowed") is True
+    near_or_short = answer.get("near_limit") is True if allowed else answer.get("reason") in AMOUNT_REASONS
+    if near_or_short and can_count():
+        counted = yield Count(call)
+        if counted is not None:
+            exact = hold_lines(call, opts, counted, False)
+            if allowed:
+                # A re-hold in place: the count replaces the estimate. Refused, the first hold is released.
+                again: dict[str, Any] | None
+                try:
+                    again = yield from _hold(hold_body(tid, exact, opts, payer), started)
+                except Exception:
+                    again = None  # billing stopped answering between the two: the estimated hold stands
+                if again is not None:
+                    learn(again)
+                    if again.get("allowed") is not True:
+                        held = _hold_of(answer)
+                        if held is not None:
+                            yield Release(held[0], held[1])
+                        raise _refusal(again, tid)
+                    answer, lines, tokens, estimated = again, exact, counted, False
+            elif counted < tokens:
+                # A count at or above the refused estimate would be refused again, and is not asked.
+                try:
+                    answer = yield from _hold(hold_body(tid, exact, opts, payer), started)
+                except _Unanswered:
+                    yield ReleaseTransaction()
+                    raise _refusal(answer, tid) from None
+                except Exception:
+                    raise _refusal(answer, tid) from None
+                learn(answer)
+                lines, tokens, estimated = exact, counted, False
 
-    counted = yield Count(call)
-    if counted is None:
-        if held is not None:
-            return Plan(tid, held[0], held[1], lines, tokens, estimated)
-        raise _refusal(answer)
-    if held is None and counted >= tokens:
-        raise _refusal(answer)  # a count at or above the refused estimate is not retried
-
-    # With the count: a new hold after a refusal, which held nothing; a re-hold in place after near_limit.
-    exact = hold_lines(call, opts, counted, False)
-    try:
-        again = yield from _hold(hold_body(tid, exact, opts, payer), started)
-    except _Unanswered:
-        if held is not None:
-            return Plan(tid, held[0], held[1], lines, tokens, estimated)
-        raise _refusal(answer) from None
-    learn(again)
-    now = _held(again)
-    if now is not None:
-        return Plan(tid, now[0], now[1], exact, counted, False)
-    if held is not None:
-        # A refused re-hold leaves the estimate's hold standing: the call does not go ahead.
-        yield Release(held[0], held[1])
-    raise _refusal(again)
+    if answer.get("allowed") is not True:
+        raise _refusal(answer, tid)
+    held = _hold_of(answer)
+    if held is None or held[2] != "held":
+        # A replay of a transaction already settled or expired: it was paid for, and is not paid again.
+        return Plan(tid, "closed", None, None, lines, tokens, estimated)
+    return Plan(tid, "hold", held[0], held[1], lines, tokens, estimated)
 
 
 # --- the settle ------------------------------------------------------------------------
@@ -406,62 +461,62 @@ def settle_lines(
     plan: Plan,
     seen: wire.Observation,
     request_id: str | None,
-) -> list[dict[str, Any]] | None:
+) -> list[dict[str, Any]]:
     """
-    The settle's lines, one per non-zero token type (57 §7.4), or None when
-    there is nothing to settle and the hold is released:
+    The settle's lines, in the hold's order: one per token type with a
+    feature whose quantity is above zero (57 §7.4). None of them, and the
+    hold is released.
 
-    - a finished answer: its usage;
-    - a stream cut short: its last usage, with no less output than the
-      content deltas received, else the input as held plus those deltas,
-      marked ``estimated``;
-    - an answer whose usage cannot be read: the held amounts, ``estimated``.
+    - The answer's final usage, as reported.
+    - A stream cut short: its last usage, with no less output than the
+      content deltas received; when it reported no input, the input as held.
+      What it never reported is marked ``estimated``.
+    - An answer whose usage cannot be read: the input as held and the most
+      output, marked ``estimated``.
     """
     usage = seen.usage
-    estimated = False
-    if seen.unreadable or (usage is None and not call.stream):
-        return [_settled(line, plan) for line in plan.lines]
-    if usage is None:
-        usage = wire.Usage(input=plan.input_tokens, output=seen.deltas)
-        estimated = True
-    elif not seen.finished:
-        usage.output = max(usage.output, seen.deltas)
-        estimated = True
+    estimated: set[str] = set()
+    if seen.unreadable or (usage is None and not seen.streamed):
+        amounts = wire.Usage(input=plan.input_tokens, output=call.max_output)
+        estimated = {"input", "output"} if plan.estimated else {"output"}
+    elif seen.finished and usage is not None:
+        amounts = usage
+    elif usage is None:
+        amounts = wire.Usage(input=plan.input_tokens, output=seen.deltas)
+        if plan.estimated:
+            estimated.add("input")
+        if seen.deltas > 0:
+            estimated.add("output")
+    else:
+        amounts = wire.Usage(usage.input, usage.cached_input, usage.cache_write, max(usage.output, seen.deltas))
+        if seen.deltas > usage.output:
+            estimated.add("output")
     features = opts.features
-    amounts = (
-        (features["input"], usage.input),
-        (_feature_of(features, "cached_input"), usage.cached_input),
-        (_feature_of(features, "cache_write"), usage.cache_write),
-        (features["output"], usage.output),
-    )
-    by_feature: dict[str, int] = {}
-    for feature, quantity in amounts:
-        if quantity > 0:
-            by_feature[feature] = by_feature.get(feature, 0) + quantity
-    if not by_feature:
-        return None
-    properties: dict[str, PropertyValue] = {**opts.properties, "provider": call.provider, "estimated": estimated}
-    model = usage.model or seen.model or call.model
-    if model:
-        properties["model"] = model
-    rid = request_id or usage.id or seen.id
-    if rid:
-        properties["request_id"] = rid
-    return [
-        {"feature": feature, "quantity": str(quantity), "properties": dict(properties)}
-        for feature, quantity in by_feature.items()
-    ]
-
-
-def _settled(line: Mapping[str, Any], plan: Plan) -> dict[str, Any]:
-    properties = dict(line.get("properties") or {})
-    properties["estimated"] = True
-    return {"feature": line["feature"], "quantity": line["quantity"], "properties": properties}
-
-
-def late_lines(lines: list[dict[str, Any]], opts: Options) -> list[dict[str, Any]]:
-    """A settle's lines as the hold of a call billing did not answer for writes them."""
-    return [{**line, "event_type": opts.event_type} for line in lines]
+    quantity = {
+        # A token type without a feature of its own is settled as input.
+        "input": amounts.input
+        + (0 if features.get("cached_input") else amounts.cached_input)
+        + (0 if features.get("cache_write") else amounts.cache_write),
+        "cached_input": amounts.cached_input,
+        "cache_write": amounts.cache_write,
+        "output": amounts.output if call.max_output > 0 else 0,
+        "requests": 1,
+    }
+    # The rates key on the model the provider answered with (57 §7.1).
+    model = seen.model or (usage.model if usage is not None else None) or call.model
+    rid = request_id or seen.id or (usage.id if usage is not None else None)
+    lines = []
+    for role in ROLES:
+        feature = features.get(role)
+        if not feature or quantity[role] <= 0:
+            continue
+        properties: dict[str, PropertyValue] = {"model": model}
+        if rid:
+            properties["request_id"] = rid
+        if role in estimated:
+            properties["estimated"] = True
+        lines.append({"feature": feature, "quantity": str(quantity[role]), "properties": properties})
+    return lines
 
 
 # --- what cannot be counted ------------------------------------------------------------
@@ -470,18 +525,24 @@ _no_count: set[str] = set()
 _no_count_lock = threading.Lock()
 
 
-def count_refused(base_url: str) -> None:
-    """A count endpoint that answered ``404``: none under this base URL, for the process."""
+def count_key(url: str) -> str:
+    """A count endpoint's key: its URL without the query."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def count_refused(url: str) -> None:
+    """A count endpoint that answered ``404`` or ``405``: never asked again in this process."""
     with _no_count_lock:
         if len(_no_count) < 10_000:
-            _no_count.add(base_url)
+            _no_count.add(count_key(url))
 
 
 def countable(call: wire.Call) -> bool:
     if call.count_url is None:
         return False
     with _no_count_lock:
-        return call.base_url not in _no_count
+        return count_key(call.count_url) not in _no_count
 
 
 # --- errors through the provider's SDK -------------------------------------------------
@@ -524,68 +585,117 @@ def provider_safe(err: BaseException) -> BaseException:
     return err
 
 
+@dataclass(frozen=True)
+class MeteredRequest:
+    """What a ``transaction_id`` function is given to name a call."""
+
+    #: The request's URL.
+    url: str
+    #: The request's body, parsed.
+    body: Mapping[str, Any]
+    #: The binding's calls so far, this one included: 1 for the first.
+    sequence: int
+
+
+def check_transaction_id(value: object) -> str:
+    if not isinstance(value, str) or TRANSACTION_ID.fullmatch(value) is None:
+        raise ValueError("pontive: a transaction_id is 1 to 120 printable ASCII characters")
+    return value
+
+
+@dataclass
+class _Failed:
+    """A failed attempt, kept for its retry."""
+
+    #: The call's transaction id.
+    call_id: str
+    #: The failed attempt's: the call's, or ``{call_id}-r{n}``.
+    last_id: str
+    at: float
+    #: The attempt's release landed or was given up: a hold under its id is decided afresh.
+    freed: bool = False
+    retries: int = 0
+
+
 @dataclass
 class Attempt:
     """One attempt of a call: the transaction id its hold is under."""
 
-    record: _CallRecord
+    calls: Attempts
+    fingerprint: str
+    #: The call's transaction id, which a retry keeps.
+    call_id: str
     transaction_id: str
+    _failed: _Failed | None = None
+
+    def failed(self) -> None:
+        """The attempt failed and its hold is being released: a retry of it is told apart."""
+        with self.calls.lock:
+            previous = self.calls.failed.pop(self.fingerprint, None)
+            self._failed = _Failed(
+                call_id=previous.call_id if previous is not None else self.call_id,
+                last_id=self.transaction_id,
+                at=time.monotonic(),
+                retries=previous.retries if previous is not None else 0,
+            )
+            self.calls.failed[self.fingerprint] = self._failed
 
     def released(self) -> None:
-        """Its hold was released, or none was held: a retry may take its transaction id again."""
-        with self.record.lock:
-            if self.transaction_id not in self.record.free:
-                self.record.free.append(self.transaction_id)
+        """Its release landed, or was given up: a retry takes its transaction id again."""
+        with self.calls.lock:
+            if self._failed is not None:
+                self._failed.freed = True
 
-
-@dataclass
-class _CallRecord:
-    call_id: str
-    lock: threading.Lock
-    retries: int = 0
-    #: Transaction ids of this call whose holds were released, the call's own first.
-    free: list[str] = field(default_factory=list)
+    def succeeded(self) -> None:
+        with self.calls.lock:
+            self.calls.failed.pop(self.fingerprint, None)
 
 
 @dataclass
 class Attempts:
     """
-    The calls of one binding, so a provider SDK's retry of a call reuses its
-    transaction id (57 §7.4, step 3). A retry is told by the SDK's
-    ``x-stainless-retry-count`` and the request it repeats. It takes the
-    call's transaction id once the failed attempt's hold is released, and a
-    new one, ``{id}.r{n}``, while that release is still on its way, so it
-    never takes over a hold being released.
+    The calls of one binding, so a retry of a failed call keeps its
+    transaction id (57 §7.4, step 3). A retry is told by its method, URL and
+    body. It takes the failed attempt's transaction id once that attempt's
+    hold is released, and ``{id}-r{n}`` while the release is still on its
+    way, so it never meets the hold being released.
     """
 
-    base: str | Callable[[], str] | None
-    calls: int = 0
-    recent: dict[str, _CallRecord] = field(default_factory=dict)
+    base: str | Callable[[MeteredRequest], str] | None
+    sequence: int = 0
+    failed: dict[str, _Failed] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def take(self, fingerprint: str, retry: int, new_id: Callable[[], str]) -> Attempt:
+    def __post_init__(self) -> None:
+        if isinstance(self.base, str):
+            check_transaction_id(self.base)
+        elif self.base is not None and not callable(self.base):
+            raise TypeError("pontive: transaction_id is a string, or a function of the call")
+
+    def take(self, fingerprint: str, url: str, body: Mapping[str, Any], new_id: Callable[[], str]) -> Attempt:
         with self.lock:
-            record = self.recent.get(fingerprint) if retry > 0 else None
-            if record is not None:
-                with record.lock:
-                    record.retries += 1
-                    if record.free:
-                        own = record.call_id
-                        record.free.sort(key=lambda tid: tid != own)
-                        tid = record.free.pop(0)
-                    else:
-                        tid = f"{record.call_id}.r{record.retries}"
-                return Attempt(record, tid)
-            self.calls += 1
-            if callable(self.base):
-                call_id = self.base()
-            elif self.base:
-                call_id = self.base if self.calls == 1 else f"{self.base}.{self.calls}"
-            else:
-                call_id = new_id()
-            record = _CallRecord(call_id, threading.Lock())
-            self.recent.pop(fingerprint, None)
-            self.recent[fingerprint] = record
-            while len(self.recent) > 256:
-                del self.recent[next(iter(self.recent))]
-            return Attempt(record, call_id)
+            self._prune(time.monotonic())
+            failed = self.failed.get(fingerprint)
+            if failed is not None:
+                if failed.freed:
+                    tid = failed.last_id
+                else:
+                    failed.retries += 1
+                    tid = f"{failed.call_id}-r{failed.retries}"
+                return Attempt(self, fingerprint, failed.call_id, tid)
+            self.sequence += 1
+            sequence = self.sequence
+        if callable(self.base):
+            tid = check_transaction_id(self.base(MeteredRequest(url, body, sequence)))
+        elif self.base:
+            tid = self.base if sequence == 1 else f"{self.base}.{sequence}"
+            check_transaction_id(tid)
+        else:
+            tid = new_id()
+        return Attempt(self, fingerprint, tid, tid)
+
+    def _prune(self, now: float) -> None:
+        for key in [k for k, v in self.failed.items() if now - v.at > RETRY_WINDOW]:
+            del self.failed[key]
+        while len(self.failed) > MAX_REMEMBERED:
+            del self.failed[next(iter(self.failed))]

@@ -21,7 +21,7 @@ import openai
 import pytest
 
 import pontive
-from pontive import MeteredCallRefusedError, Principal, PrincipalActor
+from pontive import MeteredCallRefusedError, Principal, PrincipalActor, UnmeteredCallError
 from pontive._meter import engine, transport
 from pontive.management import AsyncPontive, CustomerUnresolvedError, Pontive, SettleDeliveryError, _decisions
 from pontive.management._ai import Binding
@@ -373,7 +373,7 @@ def stream(
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(_decisions, "MAX_BACKGROUND_WAIT", 0.01)
     monkeypatch.setattr(engine, "_no_count", set())
-    monkeypatch.setattr(transport, "_warned_unbound", False)
+    monkeypatch.setattr(transport, "_warned", set())
     _decisions._live.clear()
     yield
     _decisions._live.clear()
@@ -417,12 +417,13 @@ def test_a_call_is_held_then_settled_from_its_usage(billing: Billing, provider: 
 
     (hold,) = billing.to("/holds")
     tid = hold["transaction_id"]
-    assert tid.startswith("ai_")
+    assert tid.startswith("llm_")
     assert hold["subject"] == {"type": "organization", "id": "org_acme"}
     assert hold["actor"] == {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}
     assert hold["on_behalf_of"] == {"type": "user", "id": "user_alice"}
     assert hold["estimate_margin"] == "0.5"
     properties = {"provider": "anthropic", "model": MODEL}
+    # A line for every feature: billing settles only a line the hold has.
     assert hold["lines"] == [
         {
             "feature": "llm_input_tokens",
@@ -431,12 +432,25 @@ def test_a_call_is_held_then_settled_from_its_usage(billing: Billing, provider: 
             "properties": properties,
             "estimated": True,
         },
-        {"feature": "llm_cached_input_tokens", "quantity": "1", "event_type": "llm_call", "properties": properties},
-        {"feature": "llm_cache_write_tokens", "quantity": "1", "event_type": "llm_call", "properties": properties},
+        {
+            "feature": "llm_cached_input_tokens",
+            "quantity": "1",
+            "event_type": "llm_call",
+            "properties": properties,
+            "estimated": True,
+        },
+        {
+            "feature": "llm_cache_write_tokens",
+            "quantity": "1",
+            "event_type": "llm_call",
+            "properties": properties,
+            "estimated": True,
+        },
         {"feature": "llm_output_tokens", "quantity": "100", "event_type": "llm_call", "properties": properties},
     ]
     (settle,) = billing.to("/hold_1/settle")
-    settled = {**properties, "estimated": False, "request_id": "req_a"}
+    # Billing sets the held line's properties under the settle's.
+    settled = {"model": MODEL, "request_id": "req_a"}
     assert settle["lines"] == [
         {"feature": "llm_input_tokens", "quantity": "12", "properties": settled},
         {"feature": "llm_cached_input_tokens", "quantity": "300", "properties": settled},
@@ -454,33 +468,68 @@ def test_one_feature_takes_every_token(billing: Billing, provider: Provider) -> 
         ask(provider.claude())
     client.close()
     (hold,) = billing.to("/holds")
-    assert [(line["feature"], line["quantity"]) for line in hold["lines"]] == [("ai_tokens", "104")]
+    assert [(line["feature"], line["quantity"]) for line in hold["lines"]] == [("ai_tokens", "4"), ("ai_tokens", "100")]
     assert hold["lines"][0]["properties"] == {"team": "red", "provider": "anthropic", "model": MODEL}
     (settle,) = billing.to("/settle")
-    assert [(line["feature"], line["quantity"]) for line in settle["lines"]] == [("ai_tokens", "47")]
+    # Cached input with no feature of its own is settled as input.
+    assert [(line["feature"], line["quantity"]) for line in settle["lines"]] == [
+        ("ai_tokens", "42"),
+        ("ai_tokens", "5"),
+    ]
 
 
-def test_a_preset_takes_the_template_key_prefix(billing: Billing, provider: Provider) -> None:
+def test_a_feature_merges_over_the_preset(billing: Billing, provider: Provider) -> None:
     client = billing.sync_client()
-    with starter(client, key_prefix="acme_"):
+    with starter(client, feature={"requests": "ai_requests", "output": "out"}, properties={"provider": "gateway"}):
+        ask(provider.claude())
+    client.close()
+    (hold,) = billing.to("/holds")
+    assert [(line["feature"], line["quantity"]) for line in hold["lines"]] == [
+        ("llm_input_tokens", "4"),
+        ("llm_cached_input_tokens", "1"),
+        ("llm_cache_write_tokens", "1"),
+        ("out", "100"),
+        ("ai_requests", "1"),
+    ]
+    assert "estimated" not in hold["lines"][-1]
+    # A gateway's caller names its own provider.
+    assert hold["lines"][0]["properties"]["provider"] == "gateway"
+    (settle,) = billing.to("/settle")
+    assert [(line["feature"], line["quantity"]) for line in settle["lines"]] == [
+        ("llm_input_tokens", "12"),
+        ("out", "5"),
+        ("ai_requests", "1"),
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["acme", "acme_"])
+def test_a_preset_takes_the_template_key_prefix(billing: Billing, provider: Provider, prefix: str) -> None:
+    client = billing.sync_client()
+    with starter(client, key_prefix=prefix):
         ask(provider.claude())
     (hold,) = billing.to("/holds")
+    # As billing renders the template: {key_prefix}_{key}.
     assert [line["feature"] for line in hold["lines"]] == [f"acme_{f}" for f in FEATURES]
     assert {line["event_type"] for line in hold["lines"]} == {"acme_llm_call"}
 
 
 def test_binding_options_are_checked(billing: Billing) -> None:
     meter = billing.sync_client().ai.from_token(principal())
-    with pytest.raises(ValueError, match="not both"):
-        meter.bind(feature="x", preset="ai_credits_starter")
-    with pytest.raises(ValueError, match="not both"):
+    with pytest.raises(ValueError, match="needs a feature or a preset"):
         meter.bind()
+    with pytest.raises(ValueError, match="needs a feature or a preset"):
+        meter.bind(feature={"cached_input": "c"})
     with pytest.raises(ValueError, match="no preset"):
         meter.bind(preset="nope")
-    with pytest.raises(ValueError, match="input and output"):
-        meter.bind(feature={"input": "a"})
+    with pytest.raises(ValueError, match="no token type 'tokens'"):
+        meter.bind(feature={"tokens": "a"})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="count_tokens"):
         meter.bind(feature="a", count_tokens="sometimes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="120 printable ASCII"):
+        meter.bind(feature="a", transaction_id="x" * 121)
+    with pytest.raises(ValueError, match="120 printable ASCII"):
+        meter.bind(feature="a", transaction_id="has space")
+    meter.bind(feature={"input": "a"})
 
 
 def test_an_anthropic_stream_settles_once_it_is_read(billing: Billing, provider: Provider) -> None:
@@ -496,8 +545,7 @@ def test_an_anthropic_stream_settles_once_it_is_read(billing: Billing, provider:
         ("llm_cached_input_tokens", "200"),
         ("llm_output_tokens", "15"),
     ]
-    assert settle["lines"][0]["properties"]["request_id"] == "req_s"
-    assert settle["lines"][0]["properties"]["estimated"] is False
+    assert settle["lines"][0]["properties"] == {"model": MODEL, "request_id": "req_s"}
 
 
 def test_the_stream_is_handed_back_before_it_is_settled(billing: Billing, provider: Provider) -> None:
@@ -551,7 +599,8 @@ def test_responses_and_embeddings(billing: Billing, provider: Provider) -> None:
     client.close()
     responses, embeddings = billing.to("/holds")
     assert responses["lines"][-1]["quantity"] == "300"
-    assert [line["feature"] for line in embeddings["lines"]] == ["llm_input_tokens"]
+    # Embeddings produce no output, so hold none.
+    assert [line["feature"] for line in embeddings["lines"]] == list(FEATURES[:3])
     settles = billing.to("/settle")
     assert [(line["feature"], line["quantity"]) for line in settles[0]["lines"]] == [
         ("llm_input_tokens", "30"),
@@ -572,8 +621,6 @@ def test_an_answer_without_usage_settles_at_the_held_amounts(billing: Billing, p
     (settle,) = billing.to("/settle")
     assert [(line["feature"], line["quantity"]) for line in settle["lines"]] == [
         ("llm_input_tokens", "4"),
-        ("llm_cached_input_tokens", "1"),
-        ("llm_cache_write_tokens", "1"),
         ("llm_output_tokens", "100"),
     ]
     assert all(line["properties"]["estimated"] is True for line in settle["lines"])
@@ -623,7 +670,7 @@ def test_a_chat_stream_closed_before_its_usage_settles_the_estimate_and_its_delt
         ("llm_input_tokens", "1"),
         ("llm_output_tokens", "2"),
     ]
-    assert settle["lines"][0]["properties"]["estimated"] is True
+    assert all(line["properties"]["estimated"] is True for line in settle["lines"])
 
 
 def test_an_anthropic_stream_cut_settles_its_last_usage_and_no_fewer_than_its_deltas(
@@ -640,7 +687,9 @@ def test_an_anthropic_stream_cut_settles_its_last_usage_and_no_fewer_than_its_de
         ("llm_cached_input_tokens", "200"),
         ("llm_output_tokens", "2"),
     ]
-    assert settle["lines"][0]["properties"]["estimated"] is True
+    # The input was reported; only the output, from the deltas, is estimated.
+    assert "estimated" not in settle["lines"][0]["properties"]
+    assert settle["lines"][2]["properties"]["estimated"] is True
 
 
 # --- counting near the limit ----------------------------------------------------------
@@ -659,7 +708,7 @@ def test_a_refusal_for_an_amount_counts_then_holds_the_count(billing: Billing, p
     assert first["lines"][0]["estimated"] is True
     assert second["lines"][0]["quantity"] == "3"
     assert "estimated" not in second["lines"][0]
-    assert "estimate_margin" not in second
+    assert second["estimate_margin"] == "0.5"
     (count,) = provider.to("/count_tokens")
     assert json.loads(count.content) == {
         "model": MODEL,
@@ -680,6 +729,7 @@ def test_a_count_no_lower_than_the_refused_estimate_is_not_held_again(billing: B
         ask(provider.claude(max_retries=2))
     err = caught.value
     assert err.reason == "balance_exhausted"
+    assert err.transaction_id == billing.to("/holds")[0]["transaction_id"]
     assert err.limit == LIMIT
     assert err.feature == "llm_input_tokens"
     assert err.warnings == [{"code": "invalid_actor"}]
@@ -688,6 +738,26 @@ def test_a_count_no_lower_than_the_refused_estimate_is_not_held_again(billing: B
     assert len(billing.to("/holds")) == 1
     assert provider.to("/messages") == []
     assert err.to_response().status == 402
+
+
+def test_from_error_finds_a_refusal_a_wrapper_left_in_its_cause() -> None:
+    refused_call = MeteredCallRefusedError("balance_exhausted", transaction_id="t")
+    wrapped = RuntimeError("an agent framework's error")
+    wrapped.__cause__ = refused_call
+    assert MeteredCallRefusedError.from_error(wrapped) is refused_call
+    # Raised while handling it, `from None`: the context is hidden from a traceback, not from from_error.
+    handled = KeyError("raised while handling it")
+    handled.__context__ = wrapped
+    handled.__suppress_context__ = True
+    assert MeteredCallRefusedError.from_error(handled) is refused_call
+    assert MeteredCallRefusedError.from_error(refused_call) is refused_call
+    assert MeteredCallRefusedError.from_error(ValueError("x")) is None
+    assert MeteredCallRefusedError.from_error(None) is None
+    unmetered = UnmeteredCallError("why", "https://x")
+    other = RuntimeError("w")
+    other.__cause__ = unmetered
+    assert UnmeteredCallError.from_error(other) is unmetered
+    assert UnmeteredCallError.from_error(wrapped) is None
 
 
 def test_a_refusal_that_is_not_for_an_amount_is_not_counted(billing: Billing, provider: Provider) -> None:
@@ -721,6 +791,44 @@ def test_a_refused_re_hold_releases_the_estimate_and_refuses_the_call(billing: B
     assert provider.to("/messages") == []
 
 
+def test_a_re_hold_billing_does_not_answer_keeps_the_estimate(billing: Billing, provider: Provider) -> None:
+    client = billing.sync_client()
+    billing.holds = [lambda b: reply(200, held("hold_1", near_limit=True)), lambda b: error(503, "unavailable")]
+    with starter(client):
+        ask(provider.claude())
+    client.close()
+    assert len(billing.to("/holds")) == 2
+    assert len(billing.to("/hold_1/settle")) == 1
+
+
+def test_a_hold_after_a_refusal_that_billing_does_not_answer_is_released(billing: Billing, provider: Provider) -> None:
+    client = billing.sync_client()
+    billing.holds = [lambda b: reply(200, refused()), lambda b: error(503, "unavailable")]
+    with starter(client), pytest.raises(MeteredCallRefusedError, match="balance_exhausted"):
+        ask(provider.claude())
+    client.close()
+    # The second hold may have landed with its answer lost: released by its transaction id.
+    (released,) = billing.to("/holds/release")
+    assert released["transaction_id"] == billing.to("/holds")[0]["transaction_id"]
+    assert provider.to("/messages") == []
+
+
+def test_a_transaction_billing_already_closed_is_sent_and_not_paid_again(
+    billing: Billing, provider: Provider, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = billing.sync_client()
+    settled = held()
+    settled["hold"]["status"] = "settled"
+    settled["replayed"] = True
+    billing.hold = lambda b: reply(200, settled)
+    with starter(client, transaction_id="req_9"), caplog.at_level(logging.WARNING, logger="pontive"):
+        ask(provider.claude())
+    client.close()
+    assert len(provider.to("/messages")) == 1
+    assert billing.paths() == ["/v1/entitlements/holds"]
+    assert any("req_9 was already settled" in r.getMessage() for r in caplog.records)
+
+
 def test_count_never_keeps_the_estimate(billing: Billing, provider: Provider) -> None:
     client = billing.sync_client()
     billing.hold = lambda b: reply(200, held(near_limit=True))
@@ -738,7 +846,6 @@ def test_count_always_counts_before_the_hold(billing: Billing, provider: Provide
     (hold,) = billing.to("/holds")
     assert hold["lines"][0]["quantity"] == "3"
     assert "estimated" not in hold["lines"][0]
-    assert "estimate_margin" not in hold
     assert len(provider.to("/count_tokens")) == 1
 
 
@@ -752,10 +859,13 @@ def test_a_failed_count_keeps_the_estimate(billing: Billing, provider: Provider)
     assert len(provider.to("/messages")) == 1
 
 
-def test_a_404_count_is_remembered_for_its_base_url(billing: Billing, provider: Provider) -> None:
+@pytest.mark.parametrize("status", [404, 405])
+def test_a_count_endpoint_that_is_not_there_is_not_asked_again(
+    billing: Billing, provider: Provider, status: int
+) -> None:
     client = billing.sync_client()
     billing.hold = lambda b: reply(200, held(near_limit=True))
-    provider.count = lambda r: httpx2.Response(404, json={"error": "no route"})
+    provider.count = lambda r: httpx2.Response(status, json={"error": "no route"})
     claude = provider.claude()
     with starter(client):
         ask(claude)
@@ -780,9 +890,10 @@ def test_responses_count_at_their_own_endpoint(billing: Billing, provider: Provi
     billing.holds = [lambda b: reply(200, refused("allowance_exhausted")), lambda b: reply(200, held())]
     provider.count = lambda r: httpx2.Response(200, json={"object": "response.input_tokens", "input_tokens": 2})
     with starter(client):
-        provider.gpt().responses.create(model=GPT, input="x" * 60, store=False)
+        provider.gpt().responses.create(model=GPT, input="x" * 60, store=False, max_output_tokens=50, instructions="be")
     (count,) = provider.to("/responses/input_tokens")
-    assert json.loads(count.content) == {"model": GPT, "input": "x" * 60}
+    # A projection of the call's body: the fields the count takes.
+    assert json.loads(count.content) == {"model": GPT, "input": "x" * 60, "instructions": "be"}
     assert count.headers["authorization"] == "Bearer sk-test"
     assert billing.to("/holds")[1]["lines"][0]["quantity"] == "2"
 
@@ -833,14 +944,29 @@ def test_an_sdk_retry_holds_again_under_the_calls_transaction_id(billing: Billin
 
 def test_a_retry_before_the_release_is_answered_takes_a_new_transaction_id() -> None:
     attempts = engine.Attempts(None)
-    first = attempts.take("fp", 0, lambda: "ai_1")
-    retry = attempts.take("fp", 1, lambda: "never")
-    assert (first.transaction_id, retry.transaction_id) == ("ai_1", "ai_1.r1")
+    ids = iter(["llm_1", "llm_2"])
+
+    def take() -> engine.Attempt:
+        return attempts.take("fp", "https://api.anthropic.com/v1/messages", {}, lambda: next(ids))
+
+    first = take()
+    first.failed()
     first.released()
-    again = attempts.take("fp", 2, lambda: "never")
-    assert again.transaction_id == "ai_1"
-    # A first attempt of the same request is a new call.
-    assert attempts.take("fp", 0, lambda: "ai_2").transaction_id == "ai_2"
+    # The release landed: the retry keeps the call's id.
+    retry = take()
+    assert (first.transaction_id, retry.transaction_id) == ("llm_1", "llm_1")
+    retry.failed()
+    # Its release still on its way: the next takes a new one, and keeps it once that lands.
+    again = take()
+    assert again.transaction_id == "llm_1-r1"
+    again.failed()
+    assert take().transaction_id == "llm_1-r2"
+    again.released()
+    last = take()
+    assert last.transaction_id == "llm_1-r1"
+    # A success forgets the call: the same request again is a new call.
+    last.succeeded()
+    assert take().transaction_id == "llm_2"
 
 
 def test_a_fixed_transaction_id_numbers_the_bindings_calls(billing: Billing, provider: Provider) -> None:
@@ -850,9 +976,19 @@ def test_a_fixed_transaction_id_numbers_the_bindings_calls(billing: Billing, pro
         ask(claude)
         ask(claude, text="again")
     assert [h["transaction_id"] for h in billing.to("/holds")] == ["req_42", "req_42.2"]
-    with starter(client, transaction_id=lambda: "fn_1"):
+    seen: list[pontive.ai.MeteredRequest] = []
+
+    def named(request: pontive.ai.MeteredRequest) -> str:
+        seen.append(request)
+        return f"fn_{request.sequence}"
+
+    with starter(client, transaction_id=named):
         ask(claude)
     assert billing.to("/holds")[-1]["transaction_id"] == "fn_1"
+    assert seen[0].url == "https://api.anthropic.com/v1/messages"
+    assert seen[0].body["model"] == MODEL
+    with starter(client, transaction_id=lambda r: "not ascii é"), pytest.raises(ValueError, match="printable ASCII"):
+        ask(claude)
 
 
 def test_consume_busy_is_waited_out(billing: Billing, provider: Provider) -> None:
@@ -871,6 +1007,7 @@ def test_hold_limit_reached_refuses_the_call(billing: Billing, provider: Provide
     with starter(client), pytest.raises(MeteredCallRefusedError) as caught:
         ask(provider.claude(max_retries=2))
     assert caught.value.reason == "hold_limit_reached"
+    assert caught.value.transaction_id is not None
     response = caught.value.to_response()
     assert response.status == 429
     assert ("retry-after", "7") in response.headers
@@ -915,13 +1052,13 @@ def test_billing_down_with_every_feature_allowed_goes_ahead_and_writes_late(
     client.close()
     late = [h for h in billing.to("/holds") if h["transaction_id"] == "late_1"]
     assert len(late) == 2
-    written = late[1]
-    assert [(line["feature"], line["quantity"], line["event_type"]) for line in written["lines"]] == [
-        ("llm_input_tokens", "12", "llm_call"),
-        ("llm_output_tokens", "5", "llm_call"),
-    ]
+    # The hold the call would have made, then the settle of its usage.
+    assert late[1] == late[0]
     settles = billing.to("/settle")
-    assert settles[-1]["lines"] == [{k: v for k, v in line.items() if k != "event_type"} for line in written["lines"]]
+    assert [(line["feature"], line["quantity"]) for line in settles[-1]["lines"]] == [
+        ("llm_input_tokens", "12"),
+        ("llm_output_tokens", "5"),
+    ]
 
 
 def test_billing_down_with_a_feature_never_seen_refuses(billing: Billing, provider: Provider) -> None:
@@ -931,6 +1068,7 @@ def test_billing_down_with_a_feature_never_seen_refuses(billing: Billing, provid
         ask(provider.claude(max_retries=2))
     assert caught.value.reason == "entitlement_unavailable"
     assert caught.value.to_response().status == 503
+    assert caught.value.transaction_id == billing.to("/holds")[0]["transaction_id"]
     client.close()
     assert provider.to("/messages") == []
     # A hold whose answer was lost may have landed: it is released by its transaction id.
@@ -946,15 +1084,32 @@ def test_an_unbound_call_passes_through_with_one_warning(provider: Provider, cap
         ask(claude)
         ask(claude)
     assert len(provider.to("/messages")) == 2
-    assert len([r for r in caplog.records if "not metered" in r.message]) == 1
+    assert len([r for r in caplog.records if "unmetered" in r.message]) == 1
 
 
 def test_a_strict_client_refuses_an_unbound_call(provider: Provider) -> None:
-    with pytest.raises(MeteredCallRefusedError) as caught:
+    with pytest.raises(UnmeteredCallError) as caught:
         ask(provider.claude(strict=True))
-    assert caught.value.reason == "unbound"
-    assert caught.value.to_response().status == 500
+    assert caught.value.why == transport.UNBOUND
+    assert caught.value.url == "https://api.anthropic.com/v1/messages"
+    assert isinstance(caught.value, anthropic.AnthropicError)
     assert provider.requests == []
+
+
+def test_a_body_that_cannot_be_metered(billing: Billing, provider: Provider, caplog: pytest.LogCaptureFixture) -> None:
+    client = billing.sync_client()
+    url = "https://api.anthropic.com/v1/messages"
+    with starter(client), caplog.at_level(logging.WARNING, logger="pontive"):
+        provider.http().post(url, content=b"not json")
+        provider.http().post(url, json={"messages": []})
+        with pytest.raises(UnmeteredCallError, match="names no model"):
+            provider.http(strict=True).post(url, json={"messages": []})
+    assert billing.calls == []
+    assert len(provider.to("/messages")) == 2
+    assert [r.getMessage().split(": ")[-1] for r in caplog.records] == [
+        "the request body is not JSON",
+        "the request names no model",
+    ]
 
 
 def test_other_requests_pass_through_unmetered(billing: Billing, provider: Provider) -> None:
@@ -1053,7 +1208,7 @@ async def test_async_clients_are_metered(billing: Billing, provider: Provider) -
     assert second["lines"][-1] == {
         "feature": "llm_output_tokens",
         "quantity": "15",
-        "properties": {"provider": "anthropic", "estimated": False, "model": MODEL, "request_id": "msg_2"},
+        "properties": {"model": MODEL, "request_id": "msg_2"},
     }
 
 

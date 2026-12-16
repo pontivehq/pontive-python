@@ -23,7 +23,7 @@ EMBEDDINGS = "https://api.openai.com/v1/embeddings"
 
 def read(url: str, body: dict[str, Any], default: int = 4096) -> wire.Call:
     call = wire.read(url, json.dumps(body).encode(), default)
-    assert call is not None
+    assert isinstance(call, wire.Call)
     return call
 
 
@@ -55,11 +55,13 @@ def test_other_paths_pass_through(path: str) -> None:
     assert wire.kind_of(path) is None
 
 
-def test_a_body_that_is_not_the_format_is_not_metered() -> None:
-    # OpenAI Assistants' …/threads/{id}/messages takes no messages list.
+def test_a_body_that_cannot_be_metered_says_why() -> None:
+    # OpenAI Assistants' …/threads/{id}/messages is no LLM call.
     assert wire.read("https://api.openai.com/v1/threads/t_1/messages", b'{"role":"user","content":"x"}', 10) is None
-    assert wire.read(ANTHROPIC, b"not json", 10) is None
-    assert wire.read(ANTHROPIC, b"[1,2]", 10) is None
+    assert wire.read(ANTHROPIC, b"", 10) == "the request has no body"
+    assert wire.read(ANTHROPIC, b"not json", 10) == "the request body is not JSON"
+    assert wire.read(ANTHROPIC, b"[1,2]", 10) == "the request body is not a JSON object"
+    assert wire.read(ANTHROPIC, b'{"messages":[]}', 10) == "the request names no model"
 
 
 def test_a_messages_request_is_read() -> None:
@@ -71,7 +73,6 @@ def test_a_messages_request_is_read() -> None:
         True,
         800,
     )
-    assert call.base_url == "https://api.anthropic.com/v1"
     assert call.count_url == "https://api.anthropic.com/v1/messages/count_tokens"
 
 
@@ -80,7 +81,7 @@ def test_the_most_output_and_its_default() -> None:
     assert read(CHAT, {"model": "m", "messages": [], "max_tokens": 9, "n": 3}).max_output == 27
     assert read(RESPONSES, {"model": "m", "input": "x", "max_output_tokens": 70}).max_output == 70
     assert read(RESPONSES, {"model": "m", "input": "x"}, default=4096).max_output == 4096
-    assert read(EMBEDDINGS, {"model": "m", "input": "x"}).max_output is None
+    assert read(EMBEDDINGS, {"model": "m", "input": "x"}).max_output == 0
 
 
 def test_azure_names_the_model_by_its_deployment() -> None:
@@ -121,7 +122,19 @@ def test_the_estimate_is_text_bytes_by_three_plus_an_allowance_per_part() -> Non
     call = read(ANTHROPIC, body)
     assert call.text_bytes == 3 + len("héllo".encode())
     assert call.media_parts == 1
-    assert call.estimate(3, 4800) == 3 + 4800
+    assert call.estimate(3, 1600) == 3 + 1600
+    assert call.estimated
+
+
+def test_a_text_document_is_read_as_text() -> None:
+    document = {
+        "type": "document",
+        "source": {"type": "text", "media_type": "text/plain", "data": "abcdef"},
+        "title": "ttl",
+        "context": "c",
+    }
+    call = read(ANTHROPIC, {"model": "m", "max_tokens": 1, "messages": [{"role": "user", "content": [document]}]})
+    assert (call.text_bytes, call.media_parts) == (10, 0)
 
 
 def test_tool_inputs_and_schemas_count_as_their_json() -> None:
@@ -149,7 +162,10 @@ def test_openai_parts() -> None:
 
 def test_embedding_inputs() -> None:
     assert read(EMBEDDINGS, {"model": "m", "input": ["ab", "cd"]}).text_bytes == 4
-    assert read(EMBEDDINGS, {"model": "m", "input": [[1, 2, 3]]}).text_bytes == 9
+    # Token ids are counted, not estimated.
+    ids = read(EMBEDDINGS, {"model": "m", "input": [[1, 2, 3]]})
+    assert (ids.text_bytes, ids.exact_tokens, ids.estimated) == (0, 3, False)
+    assert ids.estimate(3, 1600) == 3
 
 
 def test_the_estimate_is_at_least_one() -> None:
@@ -165,9 +181,12 @@ def test_chat_and_embeddings_are_never_counted() -> None:
 
 
 def test_responses_are_counted_with_the_fields_the_endpoint_takes() -> None:
-    call = read(RESPONSES, {"model": "m", "input": "x", "stream": True, "store": False, "instructions": "i"})
+    body = {"model": "m", "input": "x", "stream": True, "store": False, "instructions": "i", "max_output_tokens": 9}
+    call = read(RESPONSES, body)
     assert call.count_url == "https://api.openai.com/v1/responses/input_tokens"
     assert call.count_body == {"model": "m", "input": "x", "instructions": "i"}
+    # A stored prompt's text is not in the body, and the count takes no prompt.
+    assert read(RESPONSES, {"model": "m", "input": "x", "prompt": {"id": "pmpt_1"}}).count_url is None
 
 
 def test_a_beta_messages_call_counts_with_its_query() -> None:
@@ -183,6 +202,8 @@ def test_a_beta_messages_call_counts_with_its_query() -> None:
         ({"tools": [{"type": "custom", "name": "t", "input_schema": {}}]}, True),
         ({"tools": [{"type": "bash_20250124", "name": "bash"}]}, True),
         ({"tools": [{"type": "advisor_20260301", "name": "advisor"}]}, True),
+        ({"tools": [{"type": "computer_20251124", "name": "computer"}]}, True),
+        ({"tools": [{"type": "customer_thing", "name": "t"}]}, False),
         ({"tools": [{"type": "web_search_20260318", "name": "web_search"}]}, False),
         ({"tools": [{"type": "code_execution_20250825", "name": "code_execution"}]}, False),
         ({"mcp_servers": [{"type": "url", "url": "https://mcp", "name": "m"}]}, False),
@@ -268,6 +289,10 @@ ANTHROPIC_STREAM = sse(
     ("ping", {"type": "ping"}),
     ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "A"}}),
     ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "B"}}),
+    (
+        "content_block_delta",
+        {"type": "content_block_delta", "index": 1, "delta": {"type": "signature_delta", "signature": "sig"}},
+    ),
     ("message_delta", {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 15}}),
     ("message_stop", {"type": "message_stop"}),
 )
@@ -329,11 +354,31 @@ def test_a_chat_stream_reads_its_final_usage_chunk() -> None:
 def test_a_chat_stream_cut_before_its_usage_counts_its_deltas() -> None:
     seen = feed("chat", CHAT_STREAM[: CHAT_STREAM.index(b'"choices": []')], 9, end=False)
     assert seen.usage is None
+    assert not seen.finished
     assert seen.deltas == 2
+    # The model the stream named, for the settle's rates.
+    assert (seen.model, seen.id) == ("gpt-5.5", "c1")
+
+
+def test_chat_deltas_are_counted_per_choice_with_content() -> None:
+    chunk = {
+        "choices": [
+            {"index": 0, "delta": {"content": "a"}},
+            {"index": 1, "delta": {"tool_calls": [{"index": 0}]}},
+            {"index": 2, "delta": {"role": "assistant"}},
+        ]
+    }
+    assert feed("chat", sse((None, chunk)), 64).deltas == 2
+
+
+def test_an_event_that_is_not_json_is_read_as_nothing() -> None:
+    seen = feed("messages", sse((None, "{not json")) + ANTHROPIC_STREAM, 64)
+    assert not seen.unreadable
+    assert seen.finished
 
 
 RESPONSES_STREAM = sse(
-    ("response.created", {"type": "response.created", "response": {"id": "resp_1", "usage": None}}),
+    ("response.created", {"type": "response.created", "response": {"id": "resp_1", "model": "gpt-5.5", "usage": None}}),
     ("response.output_text.delta", {"type": "response.output_text.delta", "delta": "Hi"}),
     (
         "response.completed",
@@ -352,7 +397,10 @@ RESPONSES_STREAM = sse(
 def test_a_responses_stream_reads_response_completed() -> None:
     seen = feed("responses", RESPONSES_STREAM, 11)
     assert seen.finished
+    assert seen.deltas == 1
     assert seen.usage == wire.Usage(30, 10, 0, 30, "gpt-5.5", "resp_1")
+    cut = feed("responses", RESPONSES_STREAM[: RESPONSES_STREAM.index(b"event: response.completed")], 11, end=False)
+    assert (cut.finished, cut.model, cut.deltas) == (False, "gpt-5.5", 1)
 
 
 def test_a_compressed_answer_is_read_as_it_passes() -> None:
@@ -375,5 +423,11 @@ def test_a_json_answer_is_read_at_its_end() -> None:
     reader.feed(body[5:])
     seen = reader.end()
     assert seen.finished
+    assert not seen.streamed
     assert seen.usage is not None
     assert (seen.usage.input, seen.usage.output) == (3, 4)
+    assert (seen.model, seen.id) == ("gpt", "c")
+    # A body that is not JSON reports nothing, and is not finished.
+    other = wire.Reader("chat", "application/json", None)
+    other.feed(b"<html>")
+    assert (other.end().usage, other.seen.finished, other.seen.unreadable) == (None, False, False)

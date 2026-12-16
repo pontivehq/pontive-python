@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 #: ``messages`` is Anthropic's wire format; the other three are OpenAI's.
 Kind = Literal["messages", "chat", "responses", "embeddings"]
+
+_THREAD_MESSAGES = re.compile(r"/threads/[^/]+/messages$")
 
 #: The metered paths, matched at the end of the request's path.
 _SUFFIXES: tuple[tuple[str, Kind], ...] = (
@@ -59,12 +62,13 @@ _COUNT_FIELDS: dict[Kind, frozenset[str]] = {
             "conversation",
             "parallel_tool_calls",
             "personality",
+            "access_programs",
         }
     ),
 }
 
 #: Tool types Anthropic's count endpoint takes: client tools and the advisor tool. Any other is a server tool.
-_COUNTABLE_TOOL_PREFIXES = ("custom", "bash_", "text_editor_", "memory_", "advisor_")
+_COUNTABLE_TOOL_PREFIXES = ("bash_", "text_editor_", "computer_", "memory_", "advisor_")
 
 #: Parts held at the per-part allowance: images, files, audio.
 _MEDIA_PARTS = frozenset(
@@ -85,6 +89,7 @@ _NOT_TEXT = frozenset(
         "detail",
         "status",
         "citations",
+        "prompt_cache_breakpoint",
     }
 )
 #: Values counted as their JSON: tool inputs and schemas.
@@ -104,18 +109,18 @@ class Call:
     #: ``anthropic`` for the Messages wire format, ``openai`` for the others.
     provider: str
     #: The model the request names; for Azure OpenAI, the deployment when the body names none.
-    model: str | None
+    model: str
     stream: bool
-    #: The most output the call can take: ``max_tokens`` or its equivalent, times ``n``; None for embeddings.
-    max_output: int | None
+    #: The most output the call can take: ``max_tokens`` or its equivalent, times ``n``; 0 for embeddings.
+    max_output: int
     #: UTF-8 bytes of the input's text parts.
     text_bytes: int
     #: Image, file and audio parts.
     media_parts: int
+    #: Input given as token ids, an embedding's: counted, not estimated.
+    exact_tokens: int
     #: The request's body, as sent: ``include_usage`` injected for a streamed Chat Completions call.
     body: dict[str, Any]
-    #: Scheme, host and path before the metered suffix: a remembered count ``404`` is kept per base URL.
-    base_url: str
     #: The count endpoint's URL, or None when this request cannot be counted there.
     count_url: str | None
     #: The body to send the count endpoint.
@@ -123,47 +128,56 @@ class Call:
     #: True when the body was changed and must be sent re-encoded.
     rewritten: bool = False
 
-    def estimate(self, divisor: float, part_allowance: int) -> int:
-        """The input estimate: text bytes ÷ ``divisor``, rounded up, plus ``part_allowance`` per media part."""
-        tokens = math.ceil(self.text_bytes / divisor) + self.media_parts * part_allowance
+    @property
+    def estimated(self) -> bool:
+        """Whether the input is an estimate: an embedding sent as token ids is exact."""
+        return self.text_bytes > 0 or self.media_parts > 0
+
+    def estimate(self, divisor: float, part_tokens: int) -> int:
+        """The input: text bytes ÷ ``divisor``, rounded up, plus ``part_tokens`` per media part, at least 1."""
+        tokens = self.exact_tokens + math.ceil(self.text_bytes / divisor) + self.media_parts * max(part_tokens, 0)
         return max(tokens, 1)
 
 
 def kind_of(path: str) -> tuple[Kind, str] | None:
     """The wire format a path is metered as, and the path before its suffix; None for any other path."""
     trimmed = path.rstrip("/")
+    if _THREAD_MESSAGES.search(trimmed):
+        return None  # OpenAI Assistants' messages of a thread: no LLM call
     for suffix, kind in _SUFFIXES:
         if trimmed.endswith(suffix):
             return kind, trimmed[: -len(suffix)]
     return None
 
 
-def read(url: str, content: bytes, default_max_output: int) -> Call | None:
+def read(url: str, content: bytes, default_max_output: int) -> Call | str | None:
     """
-    The metered call a request makes, or None when it is not one: another
-    path, a body that is not a JSON object, or one that lacks what the wire
-    format requires (an OpenAI Assistants ``…/threads/{id}/messages`` post has
-    no ``messages``, for instance).
+    The metered call a request makes; None for a path that is not metered;
+    or why a request on a metered path cannot be metered: a body that is
+    not a JSON object, or one that names no model.
     """
     parts = urlsplit(url)
     found = kind_of(parts.path)
     if found is None:
         return None
     kind, prefix = found
+    if not content:
+        return "the request has no body"
     try:
-        body = json.loads(content) if content else None
+        body = json.loads(content)
     except ValueError:
-        return None
-    if not isinstance(body, dict) or not _shaped(kind, body):
-        return None
+        return "the request body is not JSON"
+    if not isinstance(body, dict):
+        return "the request body is not a JSON object"
     model = body.get("model")
-    model = model if isinstance(model, str) and model else _deployment(prefix)
+    model = model if isinstance(model, str) and model else (None if kind == "messages" else _deployment(prefix))
+    if not model:
+        return "the request names no model"
     stream = body.get("stream") is True
     rewritten = False
     if kind == "chat" and stream:
         rewritten = _include_usage(body)
-    text, media = _input_size(kind, body)
-    base_url = urlunsplit((parts.scheme, parts.netloc, prefix, "", ""))
+    size = _input_size(kind, body)
     count_url: str | None = None
     count_body: dict[str, Any] | None = None
     if kind in _COUNT_SUFFIX and _countable(kind, body):
@@ -176,10 +190,10 @@ def read(url: str, content: bytes, default_max_output: int) -> Call | None:
         model=model,
         stream=stream,
         max_output=_max_output(kind, body, default_max_output),
-        text_bytes=text,
-        media_parts=media,
+        text_bytes=size.text,
+        media_parts=size.media,
+        exact_tokens=size.exact,
         body=body,
-        base_url=base_url,
         count_url=count_url,
         count_body=count_body,
         rewritten=rewritten,
@@ -189,14 +203,6 @@ def read(url: str, content: bytes, default_max_output: int) -> Call | None:
 def encode(body: Mapping[str, Any]) -> bytes:
     """A rewritten body, as compact JSON."""
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
-
-
-def _shaped(kind: Kind, body: Mapping[str, Any]) -> bool:
-    if kind in ("messages", "chat"):
-        return isinstance(body.get("messages"), list)
-    if kind == "embeddings":
-        return "input" in body
-    return "input" in body or "model" in body or "previous_response_id" in body or "conversation" in body
 
 
 def _deployment(prefix: str) -> str | None:
@@ -227,9 +233,9 @@ def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _max_output(kind: Kind, body: Mapping[str, Any], default: int) -> int | None:
+def _max_output(kind: Kind, body: Mapping[str, Any], default: int) -> int:
     if kind == "embeddings":
-        return None
+        return 0
     if kind == "messages":
         most = _int(body.get("max_tokens"))
     elif kind == "chat":
@@ -248,45 +254,46 @@ def _max_output(kind: Kind, body: Mapping[str, Any], default: int) -> int | None
 # --- the estimate ---------------------------------------------------------------------
 
 
-def _input_size(kind: Kind, body: Mapping[str, Any]) -> tuple[int, int]:
-    """The input's text bytes and media parts, from the fields each wire format reads as input."""
+def _input_size(kind: Kind, body: Mapping[str, Any]) -> _Size:
+    """The input's text bytes, media parts and token ids, from the fields each wire format reads as input."""
     size = _Size()
     if kind == "embeddings":
         size.embedding_input(body.get("input"))
-        return size.text, size.media
+        return size
     if kind == "messages":
         size.walk(body.get("system"))
         size.walk(body.get("messages"))
         size.json(body.get("tools"))
-        size.json(body.get("output_config"))
     elif kind == "chat":
         size.walk(body.get("messages"))
-        size.json(body.get("tools"))
-        size.json(body.get("functions"))
+        tools = body.get("tools")
+        size.json(tools if tools is not None else body.get("functions"))
         size.json(body.get("response_format"))
     else:
         size.walk(body.get("instructions"))
         size.walk(body.get("input"))
         size.json(body.get("tools"))
-        size.json(body.get("text"))
-    return size.text, size.media
+        text = body.get("text")
+        size.json(text.get("format") if isinstance(text, dict) else None)
+    return size
 
 
 @dataclass
 class _Size:
     text: int = 0
     media: int = 0
+    exact: int = 0
 
     def json(self, value: object) -> None:
         if value is not None:
             self.text += len(encode_value(value))
 
     def embedding_input(self, value: object) -> None:
-        # A string, strings, token ids, or lists of token ids: an id is a token, counted as 3 bytes.
+        # A string, strings, token ids, or lists of token ids: an id is one token, exactly.
         if isinstance(value, str):
             self.text += len(value.encode())
         elif isinstance(value, int) and not isinstance(value, bool):
-            self.text += 3
+            self.exact += 1
         elif isinstance(value, list):
             for item in value:
                 self.embedding_input(item)
@@ -307,7 +314,10 @@ class _Size:
         if kind in _MEDIA_PARTS:
             source = part.get("source")
             if kind == "document" and isinstance(source, dict) and source.get("type") in ("text", "content"):
+                # A plain-text or content document is text the model reads; any other is priced by its size.
                 self.walk(source.get("data") if source.get("type") == "text" else source.get("content"))
+                self.walk(part.get("title"))
+                self.walk(part.get("context"))
             else:
                 self.media += 1
             return
@@ -332,15 +342,20 @@ def _countable(kind: Kind, body: Mapping[str, Any]) -> bool:
     (platform.claude.com/docs/en/build-with-claude/token-counting); such a
     request keeps its estimate, and is not stripped and counted in part.
     """
+    if kind == "responses":
+        # A stored prompt's text is not in the body, and the count takes no prompt.
+        return body.get("prompt") is None
     if kind != "messages":
         return True
-    if body.get("mcp_servers"):
+    if body.get("mcp_servers") is not None:
         return False
     tools = body.get("tools")
     if isinstance(tools, list):
         for tool in tools:
             kind_of_tool = tool.get("type") if isinstance(tool, dict) else None
-            if isinstance(kind_of_tool, str) and not kind_of_tool.startswith(_COUNTABLE_TOOL_PREFIXES):
+            if kind_of_tool is None or kind_of_tool == "custom":
+                continue
+            if not isinstance(kind_of_tool, str) or not kind_of_tool.startswith(_COUNTABLE_TOOL_PREFIXES):
                 return False
     return not _remote_source(body.get("messages")) and not _remote_source(body.get("system"))
 
@@ -469,17 +484,20 @@ class Decoder:
 class Observation:
     """
     What the answer said, read as it passed: its usage, the content deltas a
-    stream carried, and whether the stream reached its end.
+    stream carried, and whether its final usage arrived.
     """
 
+    #: The answer is a server-sent event stream.
+    streamed: bool = False
     usage: Usage | None = None
     deltas: int = 0
     #: The model and answer id a stream's first event named, before any usage.
     model: str | None = None
     id: str | None = None
-    #: A stream's final event was seen: ``message_stop``, ``[DONE]`` or ``response.completed``.
+    #: The answer's final usage arrived: a JSON body's, Anthropic's ``message_delta`` with its
+    #: output, Chat Completions' usage chunk, or ``response.completed``, ``.incomplete`` or ``.failed``.
     finished: bool = False
-    #: Something could not be read; what was read stands.
+    #: The body could not be read: an encoding the reader cannot undo, or a JSON body too large.
     unreadable: bool = False
     _body: bytearray = field(default_factory=bytearray)
 
@@ -494,12 +512,11 @@ class Reader:
     def __init__(self, kind: Kind, content_type: str | None, encoding: str | None) -> None:
         self.kind = kind
         self.sse = (content_type or "").split(";")[0].strip().lower() == "text/event-stream"
-        self.seen = Observation()
+        self.seen = Observation(streamed=self.sse)
         self._decoder = Decoder(encoding)
         if not self._decoder.ok:
             self.seen.unreadable = True
         self._line = bytearray()
-        self._event = ""
         self._data: list[str] = []
 
     def feed(self, chunk: bytes) -> None:
@@ -530,9 +547,15 @@ class Reader:
                     self._line.clear()
                 self._dispatch()
             else:
-                self.seen.usage = usage_of(self.kind, json.loads(bytes(self.seen._body)))
-                self.seen.finished = True
-                self.seen._body = bytearray()
+                body, self.seen._body = bytes(self.seen._body), bytearray()
+                try:
+                    parsed = json.loads(body)
+                except ValueError:
+                    parsed = None  # not JSON: nothing reported
+                if isinstance(parsed, dict):
+                    self._named(parsed)
+                self.seen.usage = usage_of(self.kind, parsed)
+                self.seen.finished = self.seen.usage is not None
         except Exception:
             self.seen.unreadable = True
         return self.seen
@@ -563,77 +586,85 @@ class Reader:
         if line.startswith(b":"):
             return
         name, _, value = line.partition(b":")
-        text = value[1:] if value.startswith(b" ") else value
-        if name == b"event":
-            self._event = text.decode("utf-8", "replace")
-        elif name == b"data":
-            self._data.append(text.decode("utf-8", "replace"))
+        if name == b"data":
+            # Each event's data names its type, so the event field is not read.
+            self._data.append((value[1:] if value.startswith(b" ") else value).decode("utf-8", "replace"))
 
     def _dispatch(self) -> None:
-        if not self._data and not self._event:
+        if not self._data:
             return
-        event, data = self._event, "\n".join(self._data)
-        self._event, self._data = "", []
+        data = "\n".join(self._data)
+        self._data = []
+        if data.strip() == "[DONE]":
+            return
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            return  # an event that is not JSON is passed through, and read as nothing
+        if not isinstance(parsed, dict):
+            return
         if self.kind == "messages":
-            self._anthropic(event, data)
+            self._anthropic(parsed)
         elif self.kind == "chat":
-            self._chat(data)
+            self._chat(parsed)
         else:
-            self._responses(event, data)
+            self._responses(parsed)
 
-    def _anthropic(self, event: str, data: str) -> None:
-        kind = event or _type_of(data)
+    def _named(self, source: Mapping[str, Any]) -> None:
+        ident, model = source.get("id"), source.get("model")
+        if isinstance(ident, str) and ident:
+            self.seen.id = ident
+        if isinstance(model, str) and model:
+            self.seen.model = model
+
+    def _anthropic(self, event: Mapping[str, Any]) -> None:
+        kind = event.get("type")
         if kind == "content_block_delta":
-            self.seen.deltas += 1
+            delta = event.get("delta")
+            if not (isinstance(delta, dict) and delta.get("type") == "signature_delta"):
+                self.seen.deltas += 1
         elif kind == "message_start":
-            message = json.loads(data).get("message")
+            message = event.get("message")
             if isinstance(message, dict):
-                ident, model = message.get("id"), message.get("model")
-                self.seen.id = ident if isinstance(ident, str) and ident else None
-                self.seen.model = model if isinstance(model, str) and model else None
+                self._named(message)
                 self.seen.usage = usage_of("messages", message)
         elif kind == "message_delta":
-            # Counts on message_delta are cumulative, input included once server tools ran.
-            parsed = json.loads(data).get("usage")
-            if isinstance(parsed, dict):
+            # Cumulative: each count reported replaces the last, input included once server tools ran.
+            usage = event.get("usage")
+            if isinstance(usage, dict):
                 if self.seen.usage is None:
                     self.seen.usage = Usage()
-                _anthropic_usage(parsed, self.seen.usage)
-        elif kind == "message_stop":
-            self.seen.finished = True
+                _anthropic_usage(usage, self.seen.usage)
+                if _int(usage.get("output_tokens")) is not None:
+                    self.seen.finished = True
 
-    def _chat(self, data: str) -> None:
-        if data.strip() == "[DONE]":
+    def _chat(self, chunk: Mapping[str, Any]) -> None:
+        self._named(chunk)
+        usage = usage_of("chat", chunk)
+        if usage is not None:
+            self.seen.usage = usage
             self.seen.finished = True
-            return
-        if '"usage"' in data and '"usage":null' not in data and '"usage": null' not in data:
-            chunk = json.loads(data)
-            usage = usage_of("chat", chunk)
-            if usage is not None:
-                self.seen.usage = usage
-                return
-        if self.seen.usage is None and '"choices":[]' not in data:
+        choices = chunk.get("choices")
+        for choice in choices if isinstance(choices, list) else ():
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, dict) and (
+                delta.get("content")
+                or delta.get("refusal")
+                or isinstance(delta.get("tool_calls"), list)
+                or delta.get("reasoning_content")
+            ):
+                self.seen.deltas += 1
+
+    def _responses(self, event: Mapping[str, Any]) -> None:
+        kind = event.get("type")
+        kind = kind if isinstance(kind, str) else ""
+        response = event.get("response")
+        if isinstance(response, dict):
+            self._named(response)
+            if kind in ("response.completed", "response.incomplete", "response.failed"):
+                usage = usage_of("responses", response)
+                if usage is not None:
+                    self.seen.usage = usage
+                    self.seen.finished = True
+        elif kind.endswith(".delta"):
             self.seen.deltas += 1
-
-    def _responses(self, event: str, data: str) -> None:
-        kind = event or _type_of(data)
-        if kind.endswith(".delta"):
-            self.seen.deltas += 1
-        elif kind in ("response.completed", "response.incomplete", "response.failed"):
-            response = json.loads(data).get("response")
-            usage = usage_of("responses", response)
-            if usage is not None:
-                self.seen.usage = usage
-            self.seen.finished = True
-
-
-def _type_of(data: str) -> str:
-    """An event's ``type`` when the stream named no event: read only when the data says one."""
-    if '"type"' not in data:
-        return ""
-    try:
-        parsed = json.loads(data)
-    except ValueError:
-        return ""
-    kind = parsed.get("type") if isinstance(parsed, dict) else None
-    return kind if isinstance(kind, str) else ""
