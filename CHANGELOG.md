@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.21.0](https://github.com/pontivehq/pontive-python/compare/v0.20.0...v0.21.0) (2026-12-16)
+
+
+### Features
+
+* an install past an installed-agent limit names the limit, and helpers for the agents quantity mode and catalog templates ([d03ef30](https://github.com/pontivehq/pontive-python/commit/d03ef30b73d99d42273436daeee4e14b10ee28e2))
+* **decisions:** a call that ran while billing did not answer is recorded by billing's record-only consume ([970b594](https://github.com/pontivehq/pontive-python/commit/970b5941377836ac7d99e49e566f53c4c43dd575))
+* the agents mode, installed-agent limits and catalog templates, regenerated from pontive-sdk-gen 8c33e63 ([7542ab3](https://github.com/pontivehq/pontive-python/commit/7542ab3669d9c72ec7a6781a6f0d7b2b6d961c77))
+
+
+### Bug Fixes
+
+* **decisions:** a late write releases the hold a lost answer left, once every line is recorded ([a7206f4](https://github.com/pontivehq/pontive-python/commit/a7206f494132e4c1c07f01bbf9169e7b4c983e05))
+
 ## [0.20.0](https://github.com/pontivehq/pontive-python/compare/v0.19.0...v0.20.0) (2026-12-16)
 
 
