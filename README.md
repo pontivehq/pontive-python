@@ -542,9 +542,12 @@ route itself.
 **FastAPI.** `require_and_consume` and `require_and_hold` in `pontive.fastapi`
 are dependencies that verify the token and decide before the route runs, with
 the `Idempotency-Key` header as the transaction id unless you map it. A held
-route sets `request.state.usage` to its settle lines, settled once it returns;
-a route that raises releases the hold. `summary` and `details` make the
-approval context. `add_resource_server` answers the refusals.
+route sets `request.state.usage` to its settle lines, settled once it has
+answered; with no usage, a route that raises or answers 400 or more releases
+the hold, and any other answer settles the held lines, the worst case, as
+pontkit's Express adapter and pontive-go do. `summary` and `details` make the
+approval context. `add_resource_server` answers the refusals and records the
+status each route answers.
 
 ```python
 pay = require_and_consume(rs, client.decisions, permission="invoice_pay",

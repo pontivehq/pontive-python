@@ -46,19 +46,24 @@ A paid route, decided before it runs (pontive-spec 56 §6.1)::
         request.state.usage = [{"feature": "llm_output_tokens", "quantity": answer.output_tokens}]
 
 The transaction id is the ``Idempotency-Key`` header unless you map it. A
-held route settles ``request.state.usage`` once it returns, and releases the
-hold when it raises. A refusal answers ``403``, ``402``, ``429`` or ``503``
-with :func:`add_resource_server`'s handlers.
+held route settles ``request.state.usage`` once it has answered, whatever it
+answered; with no usage, a route that raises or answers ``400`` or more
+releases the hold, and any other answer settles the held lines, the worst
+case. A refusal answers ``403``, ``402``, ``429`` or ``503`` with
+:func:`add_resource_server`'s handlers, which also record the status a route
+answered.
 """
 
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import URL
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -97,7 +102,11 @@ __all__ = [
 
 T = TypeVar("T")
 
+_logger = logging.getLogger("pontive")
+
 SESSION_KEY = "pontive_session"
+#: In the request's ASGI state: the status the route answered, None until it starts answering.
+_STATUS_KEY = "pontive.status"
 AUTH_KEY = "pontive_auth"
 
 
@@ -379,8 +388,22 @@ def require_and_hold(
     :func:`require_and_consume` for a route priced after it runs: billing
     holds the worst case of ``lines`` before the route runs, and the route
     reports its actual usage on ``request.state.usage``, as settle lines.
-    Once it returns, the hold is settled from them; when it raises, the hold
-    is released. The dependency's value is the
+    Once the route has answered, a hold it did not settle or release itself
+    is closed as pontkit's Express adapter and pontive-go's ``HoldMiddleware``
+    close it:
+
+    - the usage reported is settled, whatever the route answered;
+    - with none, a route that raised, or answered ``400`` or more, releases
+      the hold, recording nothing;
+    - with none, any other answer settles the held lines, the worst case,
+      with a warning, rather than leaving them to expire while they block
+      the balance;
+    - a response never started leaves the hold to expire at its held amounts,
+      as a call that may still have acted.
+
+    The status is what :func:`add_resource_server` records, a returned
+    ``Response``'s included; without it, a route that returns is taken as
+    answering ``2xx``. The dependency's value is the
     :class:`~pontive.management.AsyncDecisionHold`, to settle or release yourself.
     """
 
@@ -411,19 +434,73 @@ def require_and_hold(
         request.state.decision = hold.decision
         try:
             yield hold
-        except BaseException:
-            if not hold.closed:
-                await hold.release()
+        except BaseException as err:
+            await _finish_hold(hold, request, err)
             raise
-        if hold.closed:
-            return
-        usage = getattr(request.state, "usage", None)
-        if usage:
-            await hold.settle(usage)
-        else:
-            hold._left_open(False)
+        await _finish_hold(hold, request, None)
 
     return dependency
+
+
+def _answered(request: Request, raised: BaseException | None) -> int | None:
+    """
+    The status a held route answered: an ``HTTPException``'s, ``500`` for any
+    other exception, else what :class:`_ResponseStatus` recorded, None when
+    no response was started; ``200`` when nothing recorded it.
+    """
+    if raised is not None:
+        return raised.status_code if isinstance(raised, StarletteHTTPException) else 500
+    state = request.scope.get("state")
+    if isinstance(state, dict) and _STATUS_KEY in state:
+        status = state[_STATUS_KEY]
+        return status if isinstance(status, int) else None
+    return 200
+
+
+async def _finish_hold(hold: AsyncDecisionHold, request: Request, raised: BaseException | None) -> None:
+    """Closes a hold its route left open, by what it reported and answered: see :func:`require_and_hold`."""
+    if hold.closed:
+        return
+    usage = getattr(request.state, "usage", None)
+    if usage:
+        await hold.settle(usage)
+        return
+    status = _answered(request, raised)
+    if status is None:
+        hold._left_open(False)  # a response never started: expiry charges the held amounts
+    elif status >= 400:
+        await hold.release()
+    else:
+        _logger.warning(
+            "[pontive] the route reported no usage; the hold of transaction %s is settled at its held lines",
+            hold.transaction_id,
+        )
+        await hold.settle(hold._held())
+
+
+class _ResponseStatus:
+    """
+    Pure ASGI middleware that records the status each response starts with in
+    the request's state, for :func:`require_and_hold`, whose dependency ends
+    once the response is sent.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state: dict[str, Any] = scope.setdefault("state", {})
+        state[_STATUS_KEY] = None
+
+        async def recording(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                state[_STATUS_KEY] = message["status"]
+            await send(message)
+
+        await self.app(scope, receive, recording)
 
 
 async def _bearer_error_handler(request: Request, exc: Exception) -> Response:
@@ -457,7 +534,11 @@ def add_resource_server(app: FastAPI, rs: ResourceServer) -> None:
     answers a refused bearer token with the RFC 6750 body, and a paid call's
     refusal as pontive-spec 56 §6.1 says, raised by :func:`require_and_consume`,
     :func:`require_and_hold` or a route's own call to ``client.decisions``.
+    It also records the status each route answers, which tells
+    :func:`require_and_hold` whether a call that reported no usage failed.
+    Call it before the app starts.
     """
+    app.add_middleware(_ResponseStatus)
     app.add_exception_handler(BearerHTTPException, _bearer_error_handler)
     for cls in _DECISION_ERRORS:
         app.add_exception_handler(cls, _decision_error_handler)

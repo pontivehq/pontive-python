@@ -1593,7 +1593,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "django", marker = "extra == 'django'", specifier = ">=4.2" },
-    { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.110" },
+    { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.118" },
     { name = "flask", marker = "extra == 'flask'", specifier = ">=3.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "joserfc", specifier = ">=1.7.6" },
@@ -1606,7 +1606,7 @@ dev = [
     { name = "anthropic", specifier = ">=2.21" },
     { name = "django", specifier = ">=4.2" },
     { name = "django-stubs", specifier = ">=5.1" },
-    { name = "fastapi", specifier = ">=0.110" },
+    { name = "fastapi", specifier = ">=0.118" },
     { name = "flask", specifier = ">=3.0" },
     { name = "httpx2", specifier = ">=2.12" },
     { name = "mcp", specifier = ">=1.20" },

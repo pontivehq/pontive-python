@@ -5,7 +5,8 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Principal, ResourceServer, ServerAuth, Session
@@ -242,6 +243,61 @@ def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
     return TestClient(app, base_url=RESOURCE, raise_server_exceptions=False), api, decisions
 
 
+def closed(api: Any, *paths: str) -> None:
+    """Waits for each hold's settle or release, sent in the background once the response is sent."""
+    deadline = time.monotonic() + 5
+    while not all(api.to(f"/v1/entitlements/holds/{path}") for path in paths):
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+def held_app(issuer: MockIssuer, *, recorded: bool = True) -> tuple[TestClient, Any]:
+    """Held routes that answer as asked: ``status`` to answer, ``usage`` to report."""
+    from pontive.fastapi import require_and_hold
+    from tests.test_decisions import FakeAuthz
+
+    api = FakeAuthz()
+    decisions = api.async_client().decisions
+    rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
+    app = FastAPI()
+    if recorded:
+        add_resource_server(app, rs)
+    summarize = require_and_hold(
+        rs,
+        decisions,
+        permission="doc_read",
+        resource={"type": "doc", "id": "doc_1"},
+        lines=[{"feature": "llm_output_tokens", "quantity": 4000}],
+    )
+
+    def report(request: Request) -> int:
+        if "usage" in request.query_params:
+            request.state.usage = [{"feature": "llm_output_tokens", "quantity": int(request.query_params["usage"])}]
+        return int(request.query_params.get("status", "200"))
+
+    @app.get("/returned")
+    async def returned(request: Request, hold: Any = Depends(summarize)) -> Response:
+        return JSONResponse({}, status_code=report(request))
+
+    @app.get("/raised")
+    async def raised(request: Request, hold: Any = Depends(summarize)) -> Response:
+        status = report(request)
+        if "status" in request.query_params:
+            raise HTTPException(status)
+        raise RuntimeError("the model failed")
+
+    @app.get("/set")
+    async def set_status(request: Request, response: Response, hold: Any = Depends(summarize)) -> dict[str, Any]:
+        response.status_code = report(request)
+        return {}
+
+    @app.get("/sync")
+    def sync_route(request: Request, hold: Any = Depends(summarize)) -> Response:
+        return JSONResponse({}, status_code=report(request))
+
+    return TestClient(app, raise_server_exceptions=False), api
+
+
 class TestPaidRoutes:
     def headers(self, issuer: MockIssuer, **claims: Any) -> dict[str, str]:
         token = issuer.access_token(org_id="org_acme", **claims)
@@ -295,18 +351,78 @@ class TestPaidRoutes:
         assert api.calls == []
 
     def test_a_held_route_settles_its_usage_or_releases(self, issuer: MockIssuer) -> None:
-        import asyncio
-
         from tests.test_decisions import held, reply
 
-        client, api, decisions = paid_app(issuer)
+        client, api, _decisions = paid_app(issuer)
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
         with client:
             res = client.post("/summaries", headers=self.headers(issuer))
             assert res.status_code == 200 and res.json() == {"hold": "hold_1"}
             assert client.post("/summaries?fail=1", headers=self.headers(issuer)).status_code == 500
-            asyncio.run(decisions.flush())
+            # The dependency ends once the response is sent, so the settle may follow the answer.
+            closed(api, "hold_1/settle", "hold_2/release")
         assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [
             {"lines": [{"feature": "llm_output_tokens", "quantity": "412"}]}
         ]
+        assert len(api.to("/v1/entitlements/holds/hold_2/release")) == 1
+
+    def test_a_held_route_that_reports_no_usage_is_closed_by_what_it_answered(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import held, reply
+
+        client, api = held_app(issuer)
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        headers = self.headers(issuer)
+        answers = [
+            ("/returned?status=200", 200),  # 1: settled at its held lines
+            ("/returned?status=307", 307),  # 2: a 3xx too
+            ("/returned?status=404", 404),  # 3: released, a returned Response's status recorded
+            ("/raised?status=422", 422),  # 4: released, an HTTPException
+            ("/raised?status=304", 304),  # 5: settled, an HTTPException below 400
+            ("/raised", 500),  # 6: released, any other exception
+            ("/set?status=503", 503),  # 7: released, the status set on the injected Response
+            ("/sync?status=200", 200),  # 8: a sync route, settled
+            ("/sync?status=409", 409),  # 9: a sync route, released
+        ]
+        with client:
+            for path, status in answers:
+                assert client.get(path, headers=headers, follow_redirects=False).status_code == status
+            closed(api, *(f"hold_{n}/settle" for n in (1, 2, 5, 8)), *(f"hold_{n}/release" for n in (3, 4, 6, 7, 9)))
+        held_lines = [{"lines": [{"feature": "llm_output_tokens", "quantity": "4000"}]}]
+        for n in (1, 2, 5, 8):
+            assert api.bodies(f"/v1/entitlements/holds/hold_{n}/settle") == held_lines, n
+            assert api.to(f"/v1/entitlements/holds/hold_{n}/release") == [], n
+        for n in (3, 4, 6, 7, 9):
+            assert len(api.to(f"/v1/entitlements/holds/hold_{n}/release")) == 1, n
+            assert api.to(f"/v1/entitlements/holds/hold_{n}/settle") == [], n
+
+    def test_a_held_route_that_reports_usage_settles_it_whatever_it_answered(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import held, reply
+
+        client, api = held_app(issuer)
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        headers = self.headers(issuer)
+        with client:
+            assert client.get("/returned?status=500&usage=7", headers=headers).status_code == 500
+            assert client.get("/raised?status=422&usage=7", headers=headers).status_code == 422
+            assert client.get("/raised?usage=7", headers=headers).status_code == 500
+            assert client.get("/sync?status=200&usage=7", headers=headers).status_code == 200
+            closed(api, *(f"hold_{n}/settle" for n in (1, 2, 3, 4)))
+        for n in (1, 2, 3, 4):
+            assert api.bodies(f"/v1/entitlements/holds/hold_{n}/settle") == [
+                {"lines": [{"feature": "llm_output_tokens", "quantity": "7"}]}
+            ], n
+            assert api.to(f"/v1/entitlements/holds/hold_{n}/release") == [], n
+
+    def test_without_add_resource_server_a_returned_answer_counts_as_success(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import held, reply
+
+        client, api = held_app(issuer, recorded=False)
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        headers = self.headers(issuer)
+        with client:
+            # Nothing records a returned Response's status; an exception still releases.
+            assert client.get("/returned?status=404", headers=headers).status_code == 404
+            assert client.get("/raised?status=422", headers=headers).status_code == 422
+            closed(api, "hold_1/settle", "hold_2/release")
+        assert len(api.to("/v1/entitlements/holds/hold_1/settle")) == 1
         assert len(api.to("/v1/entitlements/holds/hold_2/release")) == 1
