@@ -28,9 +28,11 @@ from .errors import (
     BearerError,
     ConfigurationError,
     EntitlementRefusedError,
+    InsufficientScopeError,
     ListingTooLargeError,
     PontiveError,
     TokenEndpointError,
+    TransactionIdRequiredError,
 )
 from .http import AuthRequest, AuthResponse
 from .management import AsyncPontive, Pontive
@@ -92,6 +94,7 @@ __all__ = [
     "ClientCredentials",
     "ConfigurationError",
     "EntitlementRefusedError",
+    "InsufficientScopeError",
     "ListingTooLargeError",
     "ManagementCredential",
     "MetadataFetch",
@@ -111,6 +114,7 @@ __all__ = [
     "SessionUser",
     "ThirdPartyClient",
     "TokenEndpointError",
+    "TransactionIdRequiredError",
     "__version__",
     "bearer_token",
     "canonical_json",

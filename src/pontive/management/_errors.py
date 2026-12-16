@@ -334,14 +334,16 @@ class UsageDeliveryError(PontiveError):
 class SettleDeliveryError(PontiveError):
     """
     A hold's settle or release that billing never took (pontive-spec 56 §6.1;
-    57 §7.3). Both are sent off the response path and retried, keyed by the
-    hold id, until billing answers or the hold expires; this is what is left.
-    Passed to the client's ``on_settle_error`` (else logged). An unsettled
-    hold expires at its held amounts.
+    57 §7.3), or the consume of a call billing did not answer for. Each is
+    sent off the response path and retried, keyed by the hold or the
+    transaction, until billing answers or the hold expires; this is what is
+    left. Passed to the client's ``on_settle_error`` (else logged). An
+    unsettled hold expires at its held amounts.
 
-    :attr:`action` is ``settle``, ``release`` or ``release_by_transaction``;
-    :attr:`code` is billing's refusal (``hold_closed``, ``hold_not_found``,
-    ``hold_lines_invalid``, …), or None for no answer, the cause chained.
+    :attr:`action` is ``settle``, ``release``, ``release_by_transaction`` or
+    ``consume``; :attr:`code` is billing's refusal (``hold_closed``,
+    ``hold_not_found``, ``hold_lines_invalid``, a refused consume's or hold's
+    reason, …), or None for no answer, the cause chained.
     """
 
     def __init__(
@@ -356,7 +358,7 @@ class SettleDeliveryError(PontiveError):
     ) -> None:
         #: Why it was not taken.
         self.code = code
-        #: ``settle``, ``release`` or ``release_by_transaction``.
+        #: ``settle``, ``release``, ``release_by_transaction`` or ``consume``.
         self.action = action
         #: The hold, when its id was known.
         self.hold_id = hold_id

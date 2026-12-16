@@ -228,15 +228,14 @@ class Pontive(Namespaces):
         self.entitlements = Entitlements(self.billing.entitlements, payer, on_unavailable)
         self.decisions = Decisions(
             self._core,
-            holds=self.billing.entitlements.holds,
-            usage=self.usage,
+            entitlements=self.billing.entitlements,
             on_unavailable=on_unavailable,
             on_settle_error=on_settle_error,
         )
 
     def close(self) -> None:
         """
-        Sends the settles, releases and usage still queued, as interpreter exit does. The client stays usable;
+        Sends the settles, releases, consumes and usage still queued, as interpreter exit does. The client stays usable;
         the HTTP client is yours to close, or the SDK's, which closes with the process.
         """
         self.decisions.flush()
@@ -313,8 +312,7 @@ class AsyncPontive(AsyncNamespaces):
         self.entitlements = AsyncEntitlements(self.billing.entitlements, payer, on_unavailable)
         self.decisions = AsyncDecisions(
             self._core,
-            holds=self.billing.entitlements.holds,
-            usage=self.usage,
+            entitlements=self.billing.entitlements,
             on_unavailable=on_unavailable,
             on_settle_error=on_settle_error,
         )

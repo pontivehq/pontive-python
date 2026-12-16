@@ -27,6 +27,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from .. import _util
+from ..errors import TransactionIdRequiredError
 from ..resource_server import Principal
 from ._core import RequestOptions
 from ._errors import APIError, CustomerUnresolvedError, UsageDeliveryError
@@ -862,7 +863,9 @@ def _consume_body(
 
 def _need_transaction_id(transaction_id: str) -> None:
     if not isinstance(transaction_id, str) or not transaction_id:
-        raise ValueError("pontive: consume needs the usage's transaction_id: a retry with it consumes once")
+        raise TransactionIdRequiredError(
+            "pontive: consume needs the usage's transaction_id: a retry with it consumes once"
+        )
 
 
 # --- decisions ------------------------------------------------------------------------

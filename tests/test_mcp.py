@@ -290,11 +290,14 @@ class TestToolDecisions:
 
         call = PaidCall(issuer)
         api.decision = lambda body, n: reply(200, refused("entitlement", "actor_limit_reached"))
-        with pytest.raises(tool_error(), match="actor limit reached: 496 of 500 ai_credits") as err:
+        with pytest.raises(
+            tool_error(),
+            match=r"The tool \"pay_invoice\" was not run: limit reached for this agent \(496 of 500 ai_credits\)\.",
+        ) as err:
             await call(pay_invoice, invoice_id="inv_42", amount=12)
         assert "secret" not in str(err.value)  # never the explanation
         api.decision = lambda body, n: reply(200, refused("authorization", "not_permitted"))
-        with pytest.raises(tool_error(), match="not_permitted"):
+        with pytest.raises(tool_error(), match="the agent does not hold the permission"):
             await call(pay_invoice, invoice_id="inv_42", amount=12)
         api.decision = lambda body, n: error(429, "consume_busy", retry_after="2")
         with pytest.raises(tool_error(), match="consume_busy"):

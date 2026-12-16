@@ -62,6 +62,7 @@ from starlette.datastructures import URL
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .approval import ApprovalContext, details_digest
 from .authorization import ResourceRef
 from .errors import ApprovalRequiredError, AuthorizationRefusedError, BearerError, EntitlementRefusedError
 from .http import AuthRequest, AuthResponse
@@ -280,22 +281,22 @@ async def _decision_options(
         except (BearerError, ApprovalRequiredError) as err:
             raise BearerHTTPException(err) from None
         request.state.principal = principal
-    tx = transaction_id(request)
-    if not tx:
-        raise HTTPException(status_code=400, detail="an Idempotency-Key header is required, one per call")
     options: dict[str, Any] = {
         "permission": permission,
         "resource": _arg(resource, request),
-        "transaction_id": tx,
+        # None when the call has none: the SDK refuses it, 400 transaction_id_required.
+        "transaction_id": transaction_id(request),
         "event_type": event_type,
         "properties": _arg(properties, request),
         "customer_id": _arg(customer_id, request),
         "scopes": scopes,
-        "summary": _arg(summary, request),
     }
-    if details is not None:
-        given = details(request)
-        options["details"] = await given if inspect.isawaitable(given) else given
+    if summary is not None or details is not None:
+        digest = None
+        if details is not None:
+            given = details(request)
+            digest = details_digest(await given if inspect.isawaitable(given) else given)
+        options["approval"] = ApprovalContext(summary=_arg(summary, request), details_digest=digest)
     return principal, options
 
 
@@ -328,7 +329,8 @@ def require_and_consume(
     before the route runs. It returns the decision, also on ``request.state.decision``.
 
     Any option but ``permission`` and ``feature`` may be a function of the
-    request. ``details`` (it may be async, as ``Request.json``) binds a
+    request. ``summary`` is what an approver sees, and ``details`` (it may be
+    async, as ``Request.json``) the call's details, whose digest binds a
     one-call approval to the call. A refusal is a :class:`DecisionHTTPException`.
     """
 

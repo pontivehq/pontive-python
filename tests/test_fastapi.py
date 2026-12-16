@@ -289,7 +289,8 @@ class TestPaidRoutes:
         assert res.status_code == 403 and res.json()["error"] == "insufficient_scope"
         headers = self.headers(issuer)
         del headers["idempotency-key"]
-        assert client.post("/invoices/inv_42/pay", json={}, headers=headers).status_code == 400
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 400 and res.json()["error"]["code"] == "transaction_id_required"
         assert client.post("/invoices/inv_42/pay", json={}).status_code == 401
         assert api.calls == []
 

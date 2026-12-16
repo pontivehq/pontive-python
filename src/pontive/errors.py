@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -57,6 +57,46 @@ class BearerError(PontiveError):
             self.status,
             [("content-type", "application/json"), *self.headers().items()],
             json.dumps(self.body()).encode(),
+        )
+
+
+class InsufficientScopeError(BearerError):
+    """
+    ``403`` ``insufficient_scope``: the token was not granted a scope the
+    call needs, tested before anything is asked (pontive-spec 56 D7).
+    """
+
+    def __init__(self, required: Sequence[str], missing: Sequence[str]) -> None:
+        #: The scopes the token lacks.
+        self.scopes: list[str] = list(missing)
+        wanted = " ".join(required)
+        super().__init__(
+            403,
+            "insufficient_scope",
+            f'Bearer error="insufficient_scope", scope="{wanted}"',
+            f"the token lacks the scope {' '.join(self.scopes)}",
+        )
+
+
+class TransactionIdRequiredError(PontiveError, ValueError):
+    """
+    A paid call without its ``transaction_id``: one per call, fixed for it
+    and resent unchanged on a retry, so a retry never records twice. The SDK
+    never makes one up, and nothing was asked. :meth:`to_response` is the ``400``.
+    """
+
+    code = "transaction_id_required"
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(
+            message or "pontive: a paid call needs its transaction_id, fixed for the call and resent on a retry"
+        )
+
+    def to_response(self) -> AuthResponse:
+        return AuthResponse(
+            400,
+            [("content-type", "application/json"), ("cache-control", "no-store")],
+            json.dumps({"error": {"code": self.code, "message": str(self)}}).encode(),
         )
 
 

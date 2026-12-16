@@ -81,13 +81,19 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from pydantic import Field
 
+from .approval import ApprovalContext, details_digest
 from .authorization import ResourceRef
-from .errors import ApprovalRequiredError, ApprovalUnavailableError, BearerError, EntitlementRefusedError
+from .errors import (
+    ApprovalRequiredError,
+    ApprovalUnavailableError,
+    AuthorizationRefusedError,
+    BearerError,
+    EntitlementRefusedError,
+)
 from .management import (
     AsyncDecisionHold,
     AsyncDecisions,
     AuthorizationUnavailableError,
-    CustomerUnresolvedError,
     DecisionHoldLine,
     EntitlementUnavailableError,
     RateLimitError,
@@ -370,31 +376,75 @@ def _transaction_id(entry: ToolDecision, ctx: Any, arguments: Mapping[str, Any])
     return f"{session}:{request_id}"
 
 
-def _entitlement_text(err: EntitlementRefusedError) -> str:
-    """The reason in words, with the limit's use: "actor limit reached: 496 of 500 ai_credits"."""
-    text = f"This call is not paid for: {err.reason.replace('_', ' ')}"
+_AUTHORIZATION_WHY = {
+    "subject": "the user does not hold the permission",
+    "actor": "the agent does not hold the permission",
+    "both": "neither the user nor the agent holds the permission",
+    None: "the caller does not hold the permission",
+}
+
+
+def _authorization_why(err: AuthorizationRefusedError) -> str:
+    if err.reason == "not_permitted":
+        return _AUTHORIZATION_WHY.get(err.refused_side, _AUTHORIZATION_WHY[None])
+    if err.reason == "delegation_inactive":
+        return "the user's delegation to the agent is no longer active"
+    if err.reason == "outside_organization":
+        return "the resource is outside the token's organization"
+    return f"refused ({err.reason})"
+
+
+def _entitlement_why(err: EntitlementRefusedError, feature: str | None) -> str:
+    """The reason in words, with the limit's use: "limit reached for this agent (496 of 500 ai_credits)"."""
+    feature = err.feature or feature or "the feature"
     limit = err.limit or {}
-    used, allowance = limit.get("used"), limit.get("allowance")
-    measure = limit.get("measure")
-    feature = (measure.get("feature") if isinstance(measure, Mapping) else None) or err.feature
-    if used is not None and allowance is not None:
-        text += f": {used} of {allowance}" + (f" {feature}" if feature else "")
-    return text + "."
+    used = limit.get("used")
+    used = "?" if used is None else used
+    if err.reason == "actor_limit_reached":
+        target = limit.get("target")
+        target = target if isinstance(target, Mapping) else {}
+        actor_type = target.get("actor_type")
+        if isinstance(actor_type, str) and actor_type:
+            who = actor_type.replace("_", " ")
+        else:
+            who = "third-party client" if target.get("type") == "third_party_clients" else "actor"
+        measure = limit.get("measure")
+        measure = measure if isinstance(measure, Mapping) else {}
+        unit = measure.get("feature") or measure.get("pricing_unit") or feature
+        return f"limit reached for this {who} ({used} of {limit.get('allowance')} {unit})"
+    if err.reason == "allowance_exhausted":
+        if err.limit is None:
+            return f"allowance used up for {feature}"
+        return f"allowance used up ({used} of {limit.get('allowance')} {feature})"
+    known = {
+        "balance_exhausted": f"the balance for {feature} is used up",
+        "budget_reached": f"the budget for {feature} is reached",
+        "not_entitled": f"the plan does not include {feature}",
+        "access_restricted": f"access to {feature} is restricted",
+    }
+    return known.get(err.reason, f"refused ({err.reason})")
 
 
-def _refusal_text(err: Exception) -> str | None:
-    if isinstance(err, BearerError):
-        return err.description
-    if isinstance(err, EntitlementRefusedError):
-        return _entitlement_text(err)
-    if isinstance(err, RateLimitError):
-        wait = f" Try again in {math.ceil(err.retry_after)} seconds." if err.retry_after is not None else ""
-        return f"This call cannot be decided now ({err.code}).{wait}"
-    if isinstance(err, (AuthorizationUnavailableError, EntitlementUnavailableError)):
-        return f"This call cannot be decided now ({err.code}). Try again shortly."
-    if isinstance(err, CustomerUnresolvedError):
-        return "This call is not paid for: the organization has no billing account."
-    return None
+def _refusal_text(tool: str, err: Exception, feature: str | None) -> str | None:
+    """
+    The tool error of a refused paid tool, ``The tool "pay_invoice" was not
+    run: …``, naming the reason and never the explanation; None for an error
+    that is not a refusal.
+    """
+    if isinstance(err, AuthorizationRefusedError):
+        why = _authorization_why(err)
+    elif isinstance(err, BearerError):
+        why = err.description
+    elif isinstance(err, EntitlementRefusedError):
+        why = _entitlement_why(err, feature)
+    elif isinstance(err, RateLimitError) and err.code in ("consume_busy", "hold_limit_reached"):
+        wait = f"; try again in {math.ceil(err.retry_after)} seconds" if err.retry_after is not None else ""
+        why = f"it could not be decided now ({err.code}){wait}"
+    elif isinstance(err, (AuthorizationUnavailableError, EntitlementUnavailableError)):
+        why = f"it could not be decided now ({err.code}); try again shortly"
+    else:
+        return None
+    return f'The tool "{tool}" was not run: {why}.'
 
 
 class ToolDecisions:
@@ -432,7 +482,7 @@ class ToolDecisions:
                 bound = signature.bind(*args, **kwargs)
                 ctx = bound.arguments.get(ctx_name)
                 arguments = {k: v for k, v in bound.arguments.items() if k != ctx_name}
-                hold = await self._decide(entry, ctx, arguments)
+                hold = await self._decide(name, entry, ctx, arguments)
                 reported = _Reported()
                 reset = _REPORTED.set(reported)
                 try:
@@ -458,7 +508,9 @@ class ToolDecisions:
 
         return decorate
 
-    async def _decide(self, entry: ToolDecision, ctx: Any, arguments: Mapping[str, Any]) -> AsyncDecisionHold | None:
+    async def _decide(
+        self, name: str, entry: ToolDecision, ctx: Any, arguments: Mapping[str, Any]
+    ) -> AsyncDecisionHold | None:
         principal = current_principal()
         if principal is None:
             raise _tool_error("No verified caller: the server needs pontive.mcp.TokenVerifier.")
@@ -470,8 +522,10 @@ class ToolDecisions:
             "properties": _arg(entry.properties, arguments),
             "customer_id": _arg(entry.customer_id, arguments),
             "scopes": entry.scopes,
-            "summary": _arg(entry.summary, arguments),
-            "details": dict(arguments),
+            # A tool call is an action: a one-call approval is bound to its arguments.
+            "approval": ApprovalContext(
+                summary=_arg(entry.summary, arguments), details_digest=details_digest(arguments)
+            ),
         }
         elicited = False
         while True:
@@ -493,7 +547,8 @@ class ToolDecisions:
                     raise _tool_error(_approval_text(err)) from None
                 elicited = True
             except Exception as err:
-                text = _refusal_text(err)
+                lines = _arg(entry.lines, arguments) if entry.lines is not None else None
+                text = _refusal_text(name, err, entry.feature or (lines[0].get("feature") if lines else None))
                 if text is None:
                     raise
                 raise _tool_error(text) from None

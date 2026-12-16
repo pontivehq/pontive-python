@@ -20,9 +20,10 @@ the hold id, until billing answers or the hold expires.
 - **Billing down** (56 §5.8, the plan's U2): ``503 entitlement_unavailable``
   after authorization allowed applies the feature's ``on_unavailable``, the
   last value billing answered for the Customer and feature in this process. A
-  feature never seen is refused. When it allows, the call proceeds and its
-  usage is sent by ingest under the same transaction id, which dedupes against
-  a consume or a hold that did land.
+  feature never seen is refused. When it allows, the call proceeds with
+  ``entitlement_unavailable`` true on its decision, and its consume is sent in
+  the background with the same transaction id once billing answers; a hold's
+  settle holds, then settles.
 """
 
 from __future__ import annotations
@@ -45,9 +46,16 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from .. import _util
-from ..approval import approval_request_of, details_digest
+from ..approval import ApprovalContext, approval_request_of
 from ..authorization import ResourceRef
-from ..errors import ApprovalRequiredError, AuthorizationRefusedError, BearerError, EntitlementRefusedError
+from ..errors import (
+    ApprovalRequiredError,
+    AuthorizationRefusedError,
+    BearerError,
+    EntitlementRefusedError,
+    InsufficientScopeError,
+    TransactionIdRequiredError,
+)
 from ..http import AuthResponse
 from ..resource_server import Principal
 from ._core import RequestOptions, backoff
@@ -59,19 +67,17 @@ from ._errors import (
     EntitlementUnavailableError,
     RateLimitError,
     SettleDeliveryError,
-    UsageDeliveryError,
     retry_after_seconds,
 )
 from ._generated.namespaces import AsyncDecisions as _GeneratedAsyncDecisions
 from ._generated.namespaces import Decisions as _GeneratedDecisions
 from ._usage import (
-    AsyncUsage,
     OnUnavailable,
     PropertyValue,
     Quantity,
-    Usage,
+    _attribute,
+    _consume_body,
     _decimal,
-    _event,
     payer_fields,
     payer_key,
     token_attribution,
@@ -79,14 +85,15 @@ from ._usage import (
 
 if TYPE_CHECKING:
     from ._core import AsyncCore, SyncCore
-    from ._generated.namespaces import AsyncBillingEntitlementsHolds, BillingEntitlementsHolds
+    from ._generated.namespaces import AsyncBillingEntitlements, BillingEntitlements
     from ._generated.types import (
+        ConsumeEntitlementRequest,
+        CreateHoldRequest,
         Decision,
         DecisionLine,
         DecisionRequest,
         DecisionResource,
         ReleaseHoldByTransactionRequest,
-        SentUsageEventInput,
         SettleHoldRequest,
         SettleLineInput,
     )
@@ -104,7 +111,6 @@ BACKGROUND_WORKERS = 4
 SettleErrorHandler = Callable[[SettleDeliveryError], None]
 
 _logger = logging.getLogger("pontive")
-_NO_DETAILS: Any = object()
 
 
 class DecisionHoldLine(TypedDict, total=False):
@@ -153,18 +159,10 @@ def _principal(principal: object) -> Principal:
     return principal
 
 
-def _scope_error(principal: Principal, scopes: Sequence[str] | None) -> BearerError | None:
+def _scope_error(principal: Principal, scopes: Sequence[str] | None) -> InsufficientScopeError | None:
     """56 D7: the caller's scope conjunct, tested before anything is asked."""
     missing = [s for s in scopes or () if s not in principal.scopes]
-    if not missing:
-        return None
-    wanted = " ".join(scopes or ())
-    return BearerError(
-        403,
-        "insufficient_scope",
-        f'Bearer error="insufficient_scope", scope="{wanted}"',
-        f"the token lacks the scope {missing[0]}",
-    )
+    return InsufficientScopeError(scopes or (), missing) if missing else None
 
 
 def _line(line: DecisionHoldLine) -> DecisionLine:
@@ -193,6 +191,8 @@ class _Call:
     customer_id: str | None
     #: Seconds the call may take in all.
     deadline: float
+    event_type: str | None = None
+    properties: Mapping[str, PropertyValue] | None = None
     #: The features the call pays for, in the order of its lines.
     lines: list[DecisionLine] = field(default_factory=list)
     started: float = field(default_factory=time.monotonic)
@@ -214,11 +214,10 @@ def _call(
     mode: Literal["consume", "hold"],
     permission: str,
     resource: ResourceRef | Mapping[str, str],
-    transaction_id: str,
+    transaction_id: str | None,
     customer_id: str | None,
     scopes: Sequence[str] | None,
-    summary: str | None,
-    details: Any,
+    approval: ApprovalContext | None,
     explain: bool,
     deadline: float | None,
     feature: str | None = None,
@@ -231,9 +230,7 @@ def _call(
 ) -> _Call:
     who = _principal(principal)
     if not isinstance(transaction_id, str) or not transaction_id:
-        raise ValueError(
-            "pontive: a decision needs the call's transaction_id, fixed for the call and resent unchanged on a retry"
-        )
+        raise TransactionIdRequiredError()
     refused = _scope_error(who, scopes)
     if refused is not None:
         raise refused
@@ -268,13 +265,10 @@ def _call(
             body["hold_ttl"] = hold_ttl
         if estimate_margin is not None:
             body["estimate_margin"] = _decimal(estimate_margin)
-    if summary or details is not _NO_DETAILS:
-        approval: dict[str, str] = {}
-        if summary:
-            approval["summary"] = summary
-        if details is not _NO_DETAILS:
-            approval["details_digest"] = details_digest(details)
-        body["approval"] = cast("Any", approval)
+    if approval is not None:
+        if approval.request_id:
+            raise ValueError("pontive: a decision finds its approval request itself; it takes no request_id")
+        body["approval"] = cast("Any", approval.context()["approval"])
     if customer_id:
         body["customer_id"] = customer_id
     if explain:
@@ -287,6 +281,8 @@ def _call(
         resource=ResourceRef(target["type"], target["id"]),
         customer_id=customer_id or None,
         deadline=DECISION_DEADLINE if deadline is None else deadline,
+        event_type=event_type or None,
+        properties=properties or None,
         lines=held,
     )
 
@@ -350,7 +346,10 @@ def _proceeds(err: EntitlementUnavailableError, call: _Call, memory: OnUnavailab
 
 
 def _unpaid(call: _Call) -> Decision:
-    """The decision a call billing did not answer proceeds with: allowed, with no entitlement half."""
+    """
+    The decision a call billing did not answer proceeds with: allowed, with
+    no entitlement half, and ``entitlement_unavailable`` true.
+    """
     return cast(
         "Decision",
         {
@@ -370,19 +369,14 @@ def _unpaid(call: _Call) -> Decision:
             },
             "entitlement": None,
             "explanation": None,
+            "entitlement_unavailable": True,
         },
     )
 
 
-def _customer_unresolved(err: APIError, call: _Call) -> CustomerUnresolvedError | None:
-    if err.code != "customer_unresolved":
-        return None
-    return CustomerUnresolvedError(None if call.customer_id else call.principal.org_id)
-
-
-def _learn(memory: OnUnavailable, call: _Call, decision: Decision) -> None:
+def _learn(memory: OnUnavailable, call: _Call, answer: object) -> None:
     feature = call.lines[0]["feature"] if call.mode == "consume" else None
-    memory.learn(call.payer, feature, decision.get("entitlement"))
+    memory.learn(call.payer, feature, answer)
 
 
 def _hold_of(decision: Decision) -> Mapping[str, Any]:
@@ -415,50 +409,58 @@ def _settle_lines(lines: Sequence[SettleLine]) -> list[SettleLineInput]:
     return out
 
 
-def _ingested(call: _Call, settled: list[SettleLineInput] | None, customer_id: str) -> list[SentUsageEventInput]:
+class _NotPaid(Exception):
+    """A consume or a hold sent once billing answered, refused: the call ran unpaid."""
+
+    def __init__(self, answer: Mapping[str, Any]) -> None:
+        reason = answer.get("reason")
+        #: Why billing refused, ``not_entitled`` when it named nothing.
+        self.code: str = reason if isinstance(reason, str) and reason else "not_entitled"
+        self.answer = answer
+        super().__init__(f"billing refused the usage of a call it did not answer for: {self.code}")
+
+
+def _consume_later(call: _Call) -> ConsumeEntitlementRequest:
     """
-    The usage a call billing did not answer records by ingest, under the
-    transaction ids a consume or a settle would have used, so it dedupes
-    against one that did land: the consume's ``transaction_id``, or a settled
-    line's ``{transaction_id}:{n}``, ``n`` its held line's place from 1.
-    Billing writes a quantity into its meter's property, which the SDK does
-    not know: the event carries the call's properties.
+    The consume a call billing did not answer sends once it does: the same
+    feature, quantity and transaction id, naming the payer as the decision
+    did, with the token's attribution, so it dedupes against one that landed.
     """
-    attribution = token_attribution(call.principal)
-    if settled is None:
-        consumed = call.lines[0]
-        return [
-            _event(
-                transaction_id=call.transaction_id,
-                customer_id=customer_id,
-                event_type=consumed.get("event_type", ""),
-                timestamp=None,
-                properties=consumed.get("properties"),
-                attribution=attribution,
-            )
-        ]
-    events: list[SentUsageEventInput] = []
-    taken: set[int] = set()
-    for line in settled:
-        n = next(
-            (i for i, held in enumerate(call.lines) if held["feature"] == line["feature"] and i not in taken), None
-        )
-        if n is None:
-            continue
-        taken.add(n)
-        held = call.lines[n]
-        properties = {**(held.get("properties") or {}), **(line.get("properties") or {})}
-        events.append(
-            _event(
-                transaction_id=f"{call.transaction_id}:{n + 1}",
-                customer_id=customer_id,
-                event_type=held.get("event_type", ""),
-                timestamp=None,
-                properties=properties,
-                attribution=attribution,
-            )
-        )
-    return events
+    return _consume_body(
+        payer_fields(call.principal, call.customer_id),
+        call.body["feature"],
+        call.transaction_id,
+        call.body.get("quantity"),
+        call.event_type,
+        call.properties,
+        token_attribution(call.principal),
+    )
+
+
+def _hold_later(call: _Call) -> CreateHoldRequest:
+    """The hold a call billing did not answer makes at its settle: the decision's lines, TTL and margin."""
+    body = cast(
+        "CreateHoldRequest",
+        {
+            **payer_fields(call.principal, call.customer_id),
+            "transaction_id": call.transaction_id,
+            "lines": call.body.get("lines") or call.lines,
+        },
+    )
+    if "hold_ttl" in call.body:
+        body["ttl"] = call.body["hold_ttl"]
+    if "estimate_margin" in call.body:
+        body["estimate_margin"] = call.body["estimate_margin"]
+    _attribute(body, token_attribution(call.principal))
+    return body
+
+
+def _held_id(answer: Mapping[str, Any]) -> str:
+    hold = answer.get("hold")
+    hold_id = hold.get("hold_id") if isinstance(hold, dict) else None
+    if answer.get("allowed") is not True or not isinstance(hold_id, str) or not hold_id:
+        raise _NotPaid(answer)
+    return hold_id
 
 
 # --- off the response path --------------------------------------------------------
@@ -466,7 +468,7 @@ def _ingested(call: _Call, settled: list[SettleLineInput] | None, customer_id: s
 
 @dataclass(eq=False)
 class _Job:
-    """A settle, a release or an ingest a decision left to send: tried until it is answered or ``until``."""
+    """A settle, a release or a consume a decision left to send: tried until it is answered or ``until``."""
 
     key: str
     run: Callable[[], Any]
@@ -507,7 +509,6 @@ _live: weakref.WeakSet[_SyncBackground | _AsyncBackground] = weakref.WeakSet()
 
 @atexit.register
 def _send_at_exit() -> None:
-    # Registered after pontive.management._usage's, so it runs first: an ingest it queues still goes.
     for background in list(_live):
         background.at_exit()
 
@@ -692,17 +693,11 @@ def _report_settle(handler: SettleErrorHandler | None, error: SettleDeliveryErro
 def _settle_failure(
     action: str, hold_id: str | None, transaction_id: str, lines: list[Any] | None, err: Exception
 ) -> SettleDeliveryError:
-    code = err.code if isinstance(err, APIError) else None
+    code = getattr(err, "code", None)
+    code = code if isinstance(code, str) else None
     failure = SettleDeliveryError(
         code, str(err), action=action, hold_id=hold_id, transaction_id=transaction_id, lines=lines
     )
-    failure.__cause__ = err
-    return failure
-
-
-def _usage_failure(events: list[Any], err: Exception) -> UsageDeliveryError:
-    code = err.code if isinstance(err, (APIError, CustomerUnresolvedError)) else None
-    failure = UsageDeliveryError(code, f"billing did not answer, and the usage could not be sent: {err}", events)
     failure.__cause__ = err
     return failure
 
@@ -716,6 +711,8 @@ def decision_response(err: BaseException) -> AuthResponse | None:
     ``require_and_hold`` (pontive-spec 56 §6.1), or None for any other error,
     which is yours to handle:
 
+    - ``400`` ``transaction_id_required`` for a call without its transaction id;
+    - ``401`` ``invalid_token`` for a token the route did not verify;
     - ``403`` for a refusal by authorization (``insufficient_permission``), a
       missing scope (``insufficient_scope``), or an approval;
     - ``402`` ``{"error": {"code": <reason>, "limit": …}}`` for a refusal by billing;
@@ -725,8 +722,11 @@ def decision_response(err: BaseException) -> AuthResponse | None:
 
     The body never carries the decision's explanation.
     """
-    if isinstance(err, (BearerError, ApprovalRequiredError, EntitlementRefusedError)):
+    if isinstance(err, (BearerError, ApprovalRequiredError, EntitlementRefusedError, TransactionIdRequiredError)):
         return err.to_response()
+    if isinstance(err, APIError) and err.code == "invalid_token":
+        # The token the route did not verify: the caller gets a new one.
+        return BearerError(401, "invalid_token", 'Bearer error="invalid_token"', "the token is not valid").to_response()
     headers = [("content-type", "application/json"), ("cache-control", "no-store")]
     if isinstance(err, RateLimitError) and err.code in ("consume_busy", "hold_limit_reached"):
         if err.retry_after is not None:
@@ -761,14 +761,13 @@ class Decisions(_GeneratedDecisions):
         self,
         core: SyncCore,
         *,
-        holds: BillingEntitlementsHolds,
-        usage: Usage,
+        entitlements: BillingEntitlements,
         on_unavailable: OnUnavailable,
         on_settle_error: SettleErrorHandler | None = None,
     ) -> None:
         super().__init__(core)
-        self._holds = holds
-        self._usage = usage
+        self._entitlements = entitlements
+        self._holds = entitlements.holds
         self._on_unavailable = on_unavailable
         self._on_settle_error = on_settle_error
         self._background = _SyncBackground()
@@ -780,14 +779,13 @@ class Decisions(_GeneratedDecisions):
         permission: str,
         resource: ResourceRef | Mapping[str, str],
         feature: str,
-        transaction_id: str,
+        transaction_id: str | None,
         quantity: Quantity | None = None,
         event_type: str | None = None,
         properties: Mapping[str, PropertyValue] | None = None,
         customer_id: str | None = None,
         scopes: Sequence[str] | None = None,
-        summary: str | None = None,
-        details: Any = _NO_DETAILS,
+        approval: ApprovalContext | None = None,
         explain: bool = False,
         deadline: float | None = None,
         request_options: RequestOptions | None = None,
@@ -803,18 +801,22 @@ class Decisions(_GeneratedDecisions):
         :param principal: The :class:`~pontive.Principal` the resource-server middleware verified.
         :param permission: The permission key, or a tool gate's scope with ``resource`` the ``sys_api``.
         :param transaction_id: One per call, stable across its retries: a retry never consumes twice.
-        :param customer_id: Who pays; default the token's organization's Customer.
-        :param scopes: Tested against the token before anything is asked: a missing one raises a
-            :class:`~pontive.BearerError` ``403`` ``insufficient_scope``.
-        :param summary: What an approver sees, where an approval rule gates the call.
-        :param details: The call's details, digested here, to bind a one-call approval to this call.
+            Without one, :class:`~pontive.TransactionIdRequiredError` and nothing is asked.
+        :param customer_id: Who pays; default the token's organization, whose Customer billing finds.
+        :param scopes: Tested against the token before anything is asked: a missing one raises
+            :class:`~pontive.InsufficientScopeError`, a ``403`` ``insufficient_scope``.
+        :param approval: An :class:`~pontive.ApprovalContext`: what an approver sees, and the
+            :func:`~pontive.details_digest` of the call's details that binds a one-call approval to it.
         :param deadline: Seconds the call may take, ``consume_busy`` retries included. Default 10.
 
         Billing not answering after authorization allowed proceeds only when
         the feature's last ``on_unavailable`` here was ``allow``: the
-        decision then has ``entitlement`` None, and the usage goes by ingest
-        with ``event_type`` and ``properties``. Otherwise it raises
-        :class:`~pontive.management.EntitlementUnavailableError`.
+        decision then has ``entitlement`` None and ``entitlement_unavailable``
+        true, and the consume is sent in the background with the same
+        transaction id once billing answers. Otherwise it raises
+        :class:`~pontive.management.EntitlementUnavailableError`. Any other
+        refusal of the route, ``customer_unresolved`` among them, raises the
+        API's error as it is.
         """
         call = _call(
             principal,
@@ -824,8 +826,7 @@ class Decisions(_GeneratedDecisions):
             transaction_id=transaction_id,
             customer_id=customer_id,
             scopes=scopes,
-            summary=summary,
-            details=details,
+            approval=approval,
             explain=explain,
             deadline=deadline,
             feature=feature,
@@ -835,7 +836,7 @@ class Decisions(_GeneratedDecisions):
         )
         decision = self._decide(call, request_options)
         if decision is None:
-            self._ingest(call, None)
+            self._send_consume(call)
             return _unpaid(call)
         if decision.get("allowed") is not True:
             raise _refusal(decision, call)
@@ -847,7 +848,7 @@ class Decisions(_GeneratedDecisions):
         *,
         permission: str,
         resource: ResourceRef | Mapping[str, str],
-        transaction_id: str,
+        transaction_id: str | None,
         lines: Sequence[DecisionHoldLine] | None = None,
         feature: str | None = None,
         quantity: Quantity | None = None,
@@ -857,8 +858,7 @@ class Decisions(_GeneratedDecisions):
         estimate_margin: Quantity | None = None,
         customer_id: str | None = None,
         scopes: Sequence[str] | None = None,
-        summary: str | None = None,
-        details: Any = _NO_DETAILS,
+        approval: ApprovalContext | None = None,
         explain: bool = False,
         deadline: float | None = None,
         request_options: RequestOptions | None = None,
@@ -878,6 +878,10 @@ class Decisions(_GeneratedDecisions):
         A refusal by authorization also releases this ``transaction_id``'s
         hold, in the background: a retry after a lost answer may have left the
         first attempt's hold held.
+
+        When billing did not answer and every line's feature was last
+        ``allow``, the handle has no ``hold_id``: its settle holds the lines
+        once billing answers, then settles them, and its release sends nothing.
         """
         call = _call(
             principal,
@@ -887,8 +891,7 @@ class Decisions(_GeneratedDecisions):
             transaction_id=transaction_id,
             customer_id=customer_id,
             scopes=scopes,
-            summary=summary,
-            details=details,
+            approval=approval,
             explain=explain,
             deadline=deadline,
             feature=feature,
@@ -931,12 +934,7 @@ class Decisions(_GeneratedDecisions):
                 if _proceeds(err, call, self._on_unavailable):
                     return None
                 raise
-            except APIError as err:
-                unresolved = _customer_unresolved(err, call)
-                if unresolved is None:
-                    raise
-                raise unresolved from err
-            _learn(self._on_unavailable, call, decision)
+            _learn(self._on_unavailable, call, decision.get("entitlement"))
             return decision
 
     def _release_by_transaction(self, call: _Call) -> None:
@@ -970,26 +968,31 @@ class Decisions(_GeneratedDecisions):
 
         self._background.submit(_Job(key=key, run=run, fail=fail, until=_until(expires_at)))
 
-    def _ingest(self, call: _Call, settled: list[SettleLineInput] | None) -> None:
-        """Sends by ingest the usage of a call billing did not answer: the Customer is looked up off the path."""
-        usage = self._usage
-        sent: list[SentUsageEventInput] = []
+    def _send_consume(self, call: _Call) -> None:
+        """The consume of a call billing did not answer, sent once it does."""
 
         def run() -> None:
-            customer = usage._payer.resolve(call.principal, call.customer_id)
-            sent[:] = _ingested(call, settled, customer)
-            for event in sent:
-                usage._batcher.add(event)
+            answer = self._entitlements.consume(_consume_later(call), request_options=_NO_RETRIES)
+            _learn(self._on_unavailable, call, answer)
+            if answer.get("allowed") is not True:
+                raise _NotPaid(cast("Mapping[str, Any]", answer))
 
-        def fail(err: Exception) -> None:
-            usage._report(_usage_failure(sent or _ingested(call, settled, ""), err))
+        self._submit(f"consume:{call.transaction_id}", run, "consume", None, call, None, None)
 
-        key = f"ingest:{call.transaction_id}"
-        self._background.submit(_Job(key=key, run=run, fail=fail, until=time.monotonic() + HOLD_RETRY_WINDOW))
+    def _send_hold(self, call: _Call, lines: list[SettleLineInput]) -> None:
+        """The settle of a hold billing did not make: it holds the decision's lines, then settles them."""
+        body: SettleHoldRequest = {"lines": lines}
+
+        def run() -> None:
+            answer = self._holds.create(_hold_later(call), request_options=_NO_RETRIES)
+            _learn(self._on_unavailable, call, answer)
+            self._holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+
+        self._submit(f"hold:{call.transaction_id}", run, "settle", None, call, cast("list[Any]", lines), None)
 
     def _settle(self, hold: DecisionHold, lines: list[SettleLineInput]) -> None:
         if hold.hold_id is None:
-            self._ingest(hold._call, lines)
+            self._send_hold(hold._call, lines)
             return
         hold_id = hold.hold_id
         body: SettleHoldRequest = {"lines": lines}
@@ -1025,14 +1028,13 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         self,
         core: AsyncCore,
         *,
-        holds: AsyncBillingEntitlementsHolds,
-        usage: AsyncUsage,
+        entitlements: AsyncBillingEntitlements,
         on_unavailable: OnUnavailable,
         on_settle_error: SettleErrorHandler | None = None,
     ) -> None:
         super().__init__(core)
-        self._holds = holds
-        self._usage = usage
+        self._entitlements = entitlements
+        self._holds = entitlements.holds
         self._on_unavailable = on_unavailable
         self._on_settle_error = on_settle_error
         self._background = _AsyncBackground()
@@ -1044,14 +1046,13 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         permission: str,
         resource: ResourceRef | Mapping[str, str],
         feature: str,
-        transaction_id: str,
+        transaction_id: str | None,
         quantity: Quantity | None = None,
         event_type: str | None = None,
         properties: Mapping[str, PropertyValue] | None = None,
         customer_id: str | None = None,
         scopes: Sequence[str] | None = None,
-        summary: str | None = None,
-        details: Any = _NO_DETAILS,
+        approval: ApprovalContext | None = None,
         explain: bool = False,
         deadline: float | None = None,
         request_options: RequestOptions | None = None,
@@ -1065,8 +1066,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
             transaction_id=transaction_id,
             customer_id=customer_id,
             scopes=scopes,
-            summary=summary,
-            details=details,
+            approval=approval,
             explain=explain,
             deadline=deadline,
             feature=feature,
@@ -1076,7 +1076,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         )
         decision = await self._decide(call, request_options)
         if decision is None:
-            self._ingest(call, None)
+            self._send_consume(call)
             return _unpaid(call)
         if decision.get("allowed") is not True:
             raise _refusal(decision, call)
@@ -1088,7 +1088,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         *,
         permission: str,
         resource: ResourceRef | Mapping[str, str],
-        transaction_id: str,
+        transaction_id: str | None,
         lines: Sequence[DecisionHoldLine] | None = None,
         feature: str | None = None,
         quantity: Quantity | None = None,
@@ -1098,8 +1098,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         estimate_margin: Quantity | None = None,
         customer_id: str | None = None,
         scopes: Sequence[str] | None = None,
-        summary: str | None = None,
-        details: Any = _NO_DETAILS,
+        approval: ApprovalContext | None = None,
         explain: bool = False,
         deadline: float | None = None,
         request_options: RequestOptions | None = None,
@@ -1113,8 +1112,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
             transaction_id=transaction_id,
             customer_id=customer_id,
             scopes=scopes,
-            summary=summary,
-            details=details,
+            approval=approval,
             explain=explain,
             deadline=deadline,
             feature=feature,
@@ -1156,12 +1154,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
                 if _proceeds(err, call, self._on_unavailable):
                     return None
                 raise
-            except APIError as err:
-                unresolved = _customer_unresolved(err, call)
-                if unresolved is None:
-                    raise
-                raise unresolved from err
-            _learn(self._on_unavailable, call, decision)
+            _learn(self._on_unavailable, call, decision.get("entitlement"))
             return decision
 
     def _release_by_transaction(self, call: _Call) -> None:
@@ -1195,25 +1188,28 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
 
         self._background.submit(_Job(key=key, run=run, fail=fail, until=_until(expires_at)))
 
-    def _ingest(self, call: _Call, settled: list[SettleLineInput] | None) -> None:
-        usage = self._usage
-        sent: list[SentUsageEventInput] = []
+    def _send_consume(self, call: _Call) -> None:
+        async def run() -> None:
+            answer = await self._entitlements.consume(_consume_later(call), request_options=_NO_RETRIES)
+            _learn(self._on_unavailable, call, answer)
+            if answer.get("allowed") is not True:
+                raise _NotPaid(cast("Mapping[str, Any]", answer))
+
+        self._submit(f"consume:{call.transaction_id}", run, "consume", None, call, None, None)
+
+    def _send_hold(self, call: _Call, lines: list[SettleLineInput]) -> None:
+        body: SettleHoldRequest = {"lines": lines}
 
         async def run() -> None:
-            customer = await usage._payer.resolve(call.principal, call.customer_id)
-            sent[:] = _ingested(call, settled, customer)
-            for event in sent:
-                usage._batcher.add(event)
+            answer = await self._holds.create(_hold_later(call), request_options=_NO_RETRIES)
+            _learn(self._on_unavailable, call, answer)
+            await self._holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
 
-        def fail(err: Exception) -> None:
-            usage._report(_usage_failure(sent or _ingested(call, settled, ""), err))
-
-        key = f"ingest:{call.transaction_id}"
-        self._background.submit(_Job(key=key, run=run, fail=fail, until=time.monotonic() + HOLD_RETRY_WINDOW))
+        self._submit(f"hold:{call.transaction_id}", run, "settle", None, call, cast("list[Any]", lines), None)
 
     def _settle(self, hold: AsyncDecisionHold, lines: list[SettleLineInput]) -> None:
         if hold.hold_id is None:
-            self._ingest(hold._call, lines)
+            self._send_hold(hold._call, lines)
             return
         hold_id = hold.hold_id
         body: SettleHoldRequest = {"lines": lines}

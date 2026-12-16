@@ -464,7 +464,7 @@ for, and consumes or holds in the same request. Its key holds the `decision`
 role.
 
 ```python
-from pontive import ResourceRef
+from pontive import ApprovalContext, ResourceRef, details_digest
 from pontive.management import AsyncPontive
 
 client = AsyncPontive()   # PONTIVE_SECRET_KEY, a key with the decision role
@@ -474,8 +474,9 @@ decision = await client.decisions.require_and_consume(
     permission="invoice_pay",
     resource=ResourceRef("invoice", invoice_id),
     feature="ai_credits", quantity=12,
-    transaction_id=request.headers["idempotency-key"],
-    summary=f"Pay invoice {invoice_id}", details=body,   # what an approver sees, and the approved call
+    transaction_id=request.headers.get("idempotency-key"),
+    # What an approver sees, and the call's details that a one-call approval is bound to.
+    approval=ApprovalContext(summary=f"Pay invoice {invoice_id}", details_digest=details_digest(body)),
 )
 # allowed here: a refusal raises
 
@@ -493,31 +494,38 @@ async with await client.decisions.require_and_hold(
   with `reason` and `refused_side`), `ApprovalRequiredError` and its siblings,
   as under [Agent approvals](#agent-approvals), or `EntitlementRefusedError`
   (`reason`, `limit`; `to_response()` is the `402`
-  `{"error": {"code": <reason>, "limit": …}}`).
+  `{"error": {"code": <reason>, "limit": …}}`). Any other refusal of the
+  route raises the API's error as it is: `customer_unresolved` when neither
+  the token's organization nor a `customer_id` names who pays.
   `pontive.management.decision_response(err)` is the answer for any of them,
-  `429` for `consume_busy` and `503` when Pontive did not answer included.
+  `429` for `consume_busy`, `503` when Pontive did not answer and `401` for a
+  token the route did not verify included.
 - **Scopes first.** `scopes=[...]` are tested against the token before
-  anything is asked; a missing one is a `BearerError` `403` `insufficient_scope`.
+  anything is asked; a missing one is an `InsufficientScopeError`, a
+  `BearerError` `403` `insufficient_scope` naming the scopes it lacks.
   `AuthorizationClient.check` tests them first too.
 - **One request, always.** No answer is cached: a paid call always asks. The
-  `transaction_id` is yours, one per call and resent on a retry; `consume_busy`
-  is retried after its `Retry-After` up to `deadline` (10 seconds), then raises
+  `transaction_id` is yours, one per call and resent on a retry; without one,
+  `TransactionIdRequiredError` and nothing is asked. `consume_busy` is retried
+  after its `Retry-After` up to `deadline` (10 seconds), then raises
   `ConsumeBusyError`.
 - **Holds.** `require_and_hold` holds the worst case of `lines`, all or none,
   and returns a `DecisionHold`. `settle(lines)` records the actual usage and
   `release()` records nothing; both return at once and are sent in the
   background, retried until billing answers or the hold expires. One billing
-  never took goes to `Pontive(on_settle_error=...)` as a `SettleDeliveryError`;
+  never took, or refused, goes to `Pontive(on_settle_error=...)` as a `SettleDeliveryError`;
   without a handler it is logged. A block that raises before settling releases
   the hold. A refusal by authorization releases the `transaction_id`'s hold,
   which a retry after a lost answer may have left held. `client.close()` sends
   what is left, as interpreter exit does.
 - **Billing down.** When authorization allowed and billing did not answer
   (`503 entitlement_unavailable`), the call goes ahead only if billing's last
-  answer for that Customer and feature in this process said `on_unavailable`
-  `allow`; its usage is then sent by ingest under the same transaction id,
-  which dedupes against a consume that did land. A feature never answered is
-  refused with `EntitlementUnavailableError`.
+  answer for that Customer and every feature in this process said
+  `on_unavailable` `allow`. The decision then has `entitlement` None and
+  `entitlement_unavailable` true, and the consume is sent in the background
+  with the same transaction id once billing answers, so it never counts twice;
+  a hold's settle holds the lines first, then settles them. A feature never
+  answered is refused with `EntitlementUnavailableError`.
 
 `Pontive` is the same, without `await`. `client.decisions.decide(body)` is the
 route itself.
@@ -526,8 +534,8 @@ route itself.
 are dependencies that verify the token and decide before the route runs, with
 the `Idempotency-Key` header as the transaction id unless you map it. A held
 route sets `request.state.usage` to its settle lines, settled once it returns;
-a route that raises releases the hold. `add_resource_server` answers the
-refusals.
+a route that raises releases the hold. `summary` and `details` make the
+approval context. `add_resource_server` answers the refusals.
 
 ```python
 pay = require_and_consume(rs, client.decisions, permission="invoice_pay",
@@ -540,9 +548,11 @@ async def pay_invoice(id: str): ...
 
 **MCP servers.** A per-tool map decides each paid tool before it runs. The
 transaction id is the MCP session id and the request id; a transport with
-none (stateless HTTP, stdio) maps `transaction_id` per tool. An approval asks
-the client to open the approval page, as `require_tool` does; a refusal is the
-tool's error, naming the reason ("actor limit reached: 496 of 500 ai_credits").
+none (stateless HTTP, stdio) maps `transaction_id` per tool. The tool's
+arguments are the approved details. An approval asks the client to open the
+approval page, as `require_tool` does; a refusal is the tool's error, naming
+the reason: `The tool "pay_invoice" was not run: limit reached for this agent
+(496 of 500 ai_credits).`
 
 ```python
 from pontive.mcp import ToolDecision, ToolDecisions, report_usage
