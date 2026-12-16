@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.20.0](https://github.com/pontivehq/pontive-python/compare/v0.19.0...v0.20.0) (2026-12-16)
+
+
+### Features
+
+* **ai:** hold and settle LLM calls as pontkit's metered fetch does ([ce3dcfb](https://github.com/pontivehq/pontive-python/commit/ce3dcfb335aae8cd494c2ea65da10e7ac077f075))
+* **ai:** meter LLM calls made through the anthropic and openai SDKs ([1515a5a](https://github.com/pontivehq/pontive-python/commit/1515a5a68ab3b7bca11acdc08d85ed834e02126e))
+* **ai:** read the four LLM wire formats and their usage ([3fb99c9](https://github.com/pontivehq/pontive-python/commit/3fb99c9d473a063be8fa2fe191ccc496f6e9ce53))
+
+
+### Bug Fixes
+
+* **ai:** join a key prefix as billing does, and mark each call once for llm_calls ([aad6f5c](https://github.com/pontivehq/pontive-python/commit/aad6f5c46a583913ff9e4849dd81f36fc680e4f5))
+
+
+### Documentation
+
+* **readme:** metered LLM calls with pontive.ai ([a76b633](https://github.com/pontivehq/pontive-python/commit/a76b633dec3b1ba1e9bde76318a3c15070a1fb77))
+
 ## [0.19.0](https://github.com/pontivehq/pontive-python/compare/v0.18.0...v0.19.0) (2026-12-16)
 
 
