@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.0](https://github.com/pontivehq/pontive-python/compare/v0.17.1...v0.18.0) (2026-12-16)
+
+
+### Features
+
+* an API's backend service account, and an app update merges each config section, regenerated from pontive-sdk-gen 140c438 ([e7a170e](https://github.com/pontivehq/pontive-python/commit/e7a170edf442ad874fb2bc63a4d73b7ee4b6e921))
+* decisions, entitlement holds and access explanation, regenerated from pontive-sdk-gen cfcbbf4 ([c77dbba](https://github.com/pontivehq/pontive-python/commit/c77dbba21ebcef03ad1a761b2a3390b906208c27))
+
 ## [0.17.1](https://github.com/pontivehq/pontive-python/compare/v0.17.0...v0.17.1) (2026-12-15)
 
 
