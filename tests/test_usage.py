@@ -23,6 +23,7 @@ from pontive.management import (
     AsyncPontive,
     ConsumeBusyError,
     CustomerUnresolvedError,
+    NotFoundError,
     PermissionDeniedError,
     Pontive,
     RateLimitError,
@@ -206,10 +207,17 @@ class FakePontive:
         if url == f"{INGEST}/v1/usage/events":
             return self.ingest(request, len(self.to("/v1/usage/events")))
         if url == f"{AUTHZ}/v1/entitlements/consume":
-            return self.consume(request, len(self.to("/v1/entitlements/consume")))
+            return self.no_customer(request) or self.consume(request, len(self.to("/v1/entitlements/consume")))
         if url == f"{AUTHZ}/v1/entitlements/check":
-            return self.check(request, len(self.to("/v1/entitlements/check")))
+            return self.no_customer(request) or self.check(request, len(self.to("/v1/entitlements/check")))
         return reply(404, {"error": {"code": "not_found"}})
+
+    def no_customer(self, request: httpx.Request) -> httpx.Response | None:
+        """Billing resolving a check's or a consume's subject: an organization with no Customer is not found."""
+        subject = json.loads(request.content).get("subject")
+        if subject is None or subject["id"] in self.customers:
+            return None
+        return reply(404, {"error": {"type": "not_found", "code": "customer_not_found", "message": "none"}})
 
     def to(self, path: str) -> list[httpx.Request]:
         with self._lock:
@@ -336,6 +344,20 @@ def expected_customer(vector: dict[str, Any]) -> str | None:
     return {"org": "cus_acme", "option": option, "unresolved": None}[vector["customer"]]
 
 
+def expected_payer(vector: dict[str, Any]) -> dict[str, Any]:
+    """
+    Who pays, as a check or a consume names it: the caller's customer_id, else the token's organization as
+    the subject billing resolves inside the call, with no lookup of the SDK's (pontive-spec 56 §5.7).
+    """
+    if vector["customer"] == "option":
+        return {"customer_id": vector["options"]["customer_id"]}
+    return {"subject": {"type": "organization", "id": vector["claims"]["org_id"]}}
+
+
+def sent_payer(body: dict[str, Any]) -> dict[str, Any]:
+    return {k: body[k] for k in ("customer_id", "subject") if k in body}
+
+
 # --- the shared vectors ---------------------------------------------------------------
 
 
@@ -380,11 +402,13 @@ def test_shared_vector(vector: dict[str, Any], issuer: MockIssuer, api: FakePont
     assert check["warnings"] == []
     assert consume["warnings"] == []
     (event,) = api.events()
-    bodies = [event, api.body("/v1/entitlements/check"), api.body("/v1/entitlements/consume")]
-    for body in bodies:
-        assert body["customer_id"] == customer
+    assert event["customer_id"] == customer
+    for body in (event, api.body("/v1/entitlements/check"), api.body("/v1/entitlements/consume")):
         assert sent_attribution(body) == expected_attribution(vector)
-    # The token's organization is looked up once for all three, and never when the caller names the Customer.
+    for body in (api.body("/v1/entitlements/check"), api.body("/v1/entitlements/consume")):
+        assert sent_payer(body) == expected_payer(vector)
+    # Only track looks the token's organization up, since ingest takes a customer_id alone; never when the
+    # caller names the Customer.
     assert api.lookups() == (["org_acme"] if vector["customer"] == "org" else [])
 
 
@@ -419,9 +443,11 @@ async def test_shared_vector_async(
     await client.close()
 
     (event,) = api.events()
+    assert event["customer_id"] == customer
     for body in (event, api.body("/v1/entitlements/check"), api.body("/v1/entitlements/consume")):
-        assert body["customer_id"] == customer
         assert sent_attribution(body) == expected_attribution(vector)
+    for body in (api.body("/v1/entitlements/check"), api.body("/v1/entitlements/consume")):
+        assert sent_payer(body) == expected_payer(vector)
     assert api.lookups() == (["org_acme"] if vector["customer"] == "org" else [])
 
 
@@ -492,20 +518,58 @@ def test_another_lookup_refusal_is_raised(issuer: MockIssuer, api: FakePontive) 
     assert api.to("/v1/usage/events") == []
 
 
+def test_check_and_consume_name_the_organization_and_look_nothing_up(issuer: MockIssuer, api: FakePontive) -> None:
+    client = api.sync_client()
+    credits = client.entitlements.from_token(principal_of(issuer, {"sub": "user_alice", "org_id": "org_acme"}))
+    credits.check("ai_credits")
+    credits.consume("ai_credits", transaction_id="tx_1")
+    assert api.lookups() == []
+    for path in ("/v1/entitlements/check", "/v1/entitlements/consume"):
+        body = api.body(path)
+        assert body["subject"] == {"type": "organization", "id": "org_acme"}
+        assert "customer_id" not in body
+
+
+def test_an_organization_with_no_customer_is_customer_unresolved(issuer: MockIssuer, api: FakePontive) -> None:
+    api.customers = {}
+    client = api.sync_client()
+    credits = client.entitlements.from_token(principal_of(issuer, {"sub": "user_alice", "org_id": "org_new"}))
+    with pytest.raises(CustomerUnresolvedError) as err:
+        credits.consume("ai_credits", transaction_id="tx_1")
+    assert err.value.org_id == "org_new"
+    assert isinstance(err.value.__cause__, NotFoundError)
+    with pytest.raises(CustomerUnresolvedError):
+        credits.check("ai_credits")
+    assert api.lookups() == []
+
+
+async def test_an_organization_with_no_customer_is_customer_unresolved_async(
+    issuer: MockIssuer, api: FakePontive
+) -> None:
+    api.customers = {}
+    client = api.async_client()
+    credits = client.entitlements.from_token(principal_of(issuer, {"sub": "user_alice", "org_id": "org_new"}))
+    with pytest.raises(CustomerUnresolvedError):
+        await credits.consume("ai_credits", transaction_id="tx_1")
+    with pytest.raises(CustomerUnresolvedError):
+        await credits.check("ai_credits")
+    assert api.lookups() == []
+
+
 async def test_the_lookup_is_cached_async(issuer: MockIssuer, api: FakePontive, clock: Clock) -> None:
     api.customers = {"org_acme": "cus_acme"}
     client = api.async_client()
     alice = principal_of(issuer, {"sub": "user_alice", "org_id": "org_acme"})
-    await client.entitlements.from_token(alice).check("ai_credits")
-    await client.entitlements.from_token(alice).consume("ai_credits", transaction_id="tx_1")
+    await client.usage.from_token(alice).track(transaction_id="tx_1", event_type="api_call")
+    await client.usage.from_token(alice).track(transaction_id="tx_2", event_type="api_call")
     assert api.lookups() == ["org_acme"]
     clock.advance(_usage.CUSTOMER_TTL + 1)
-    await client.usage.from_token(alice).track(transaction_id="tx_2", event_type="api_call")
+    await client.usage.from_token(alice).track(transaction_id="tx_3", event_type="api_call")
     assert api.lookups() == ["org_acme", "org_acme"]
     api.customers = {}
     with pytest.raises(CustomerUnresolvedError):
         await client.usage.from_token(principal_of(issuer, {"sub": "user_bob", "org_id": "org_x"})).track(
-            transaction_id="tx_3", event_type="api_call"
+            transaction_id="tx_4", event_type="api_call"
         )
     await client.close()
 
@@ -745,7 +809,7 @@ def test_consume_busy_is_retried_after_its_retry_after(issuer: MockIssuer, api: 
     assert len(attempts) == 2
     assert attempts[0].content == attempts[1].content
     assert json.loads(attempts[0].content) == {
-        "customer_id": "cus_acme",
+        "subject": {"type": "organization", "id": "org_acme"},
         "feature": "ai_credits",
         "transaction_id": "req_1",
         "quantity": "12.5",
@@ -766,7 +830,7 @@ def test_check_answers_its_warnings(issuer: MockIssuer, api: FakePontive) -> Non
     result = client.entitlements.from_token(agent).check("ai_credits", quantity=1.5)
     assert (result["allowed"], result.get("reason"), result["warnings"]) == (False, "allowance_exhausted", [warning])
     assert api.body("/v1/entitlements/check") == {
-        "customer_id": "cus_acme",
+        "subject": {"type": "organization", "id": "org_acme"},
         "feature": "ai_credits",
         "quantity": "1.5",
         "actor": {"type": "agent", "id": "agt_research", "instance": "pod 7"},

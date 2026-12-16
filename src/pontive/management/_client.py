@@ -16,11 +16,13 @@ from .._oidc import Oidc
 from .._util import trim_slash
 from ..errors import ConfigurationError
 from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
+from ._decisions import AsyncDecisions, Decisions, SettleErrorHandler
 from ._generated.namespaces import AsyncNamespaces, Namespaces
 from ._usage import (
     AsyncEntitlements,
     AsyncUsage,
     Entitlements,
+    OnUnavailable,
     Usage,
     UsageErrorHandler,
     _AsyncPayer,
@@ -142,15 +144,19 @@ class Pontive(Namespaces):
     Results are plain dicts, typed with :mod:`pontive.management.types`.
 
     ``client.usage`` and ``client.entitlements`` attribute usage, checks and
-    consumes to a verified token (``from_token``). Usage is sent in batches:
-    :meth:`close` (or leaving ``with Pontive() as client``) sends what is
-    left, as interpreter exit does.
+    consumes to a verified token (``from_token``), and
+    ``client.decisions.require_and_consume`` and ``require_and_hold`` decide a
+    paid call in one request. Usage, settles and releases are sent in the
+    background: :meth:`close` (or leaving ``with Pontive() as client``) sends
+    what is left, as interpreter exit does.
     """
 
     #: Usage events, batched; ``from_token`` attributes them to a verified token.
     usage: Usage
     #: Checks and consumes for a verified token.
     entitlements: Entitlements
+    #: A paid call's authorization and entitlement in one request.
+    decisions: Decisions
 
     def __init__(
         self,
@@ -169,6 +175,7 @@ class Pontive(Namespaces):
         http_client: httpx.Client | None = None,
         env: Mapping[str, str] | None = None,
         on_usage_error: UsageErrorHandler | None = None,
+        on_settle_error: SettleErrorHandler | None = None,
     ) -> None:
         """
         :param secret_key: The instance's secret key, ``pontive_sk_…``. Default: ``PONTIVE_SECRET_KEY``.
@@ -192,6 +199,9 @@ class Pontive(Namespaces):
         :param on_usage_error: Receives tracked usage events that were not stored, as a
             :class:`~pontive.management.UsageDeliveryError`: ingest rejected them, or their batch still
             failed after its retries. Default: a warning on the ``pontive`` logger.
+        :param on_settle_error: Receives a hold's settle or release billing never took, as a
+            :class:`~pontive.management.SettleDeliveryError`; the hold then expires at its held amounts.
+            Default: a warning on the ``pontive`` logger.
         """
         super().__init__(
             SyncCore(
@@ -213,14 +223,23 @@ class Pontive(Namespaces):
             )
         )
         payer = _SyncPayer(self.billing.entitlements, _Customers())
+        on_unavailable = OnUnavailable()
         self.usage = Usage(self.billing.usage, payer, on_usage_error)
-        self.entitlements = Entitlements(self.billing.entitlements, payer)
+        self.entitlements = Entitlements(self.billing.entitlements, payer, on_unavailable)
+        self.decisions = Decisions(
+            self._core,
+            holds=self.billing.entitlements.holds,
+            usage=self.usage,
+            on_unavailable=on_unavailable,
+            on_settle_error=on_settle_error,
+        )
 
     def close(self) -> None:
         """
-        Sends the usage still queued, as interpreter exit does. The client stays usable; the HTTP client is
-        yours to close, or the SDK's, which closes with the process.
+        Sends the settles, releases and usage still queued, as interpreter exit does. The client stays usable;
+        the HTTP client is yours to close, or the SDK's, which closes with the process.
         """
+        self.decisions.flush()
         self.usage.flush()
 
     def __enter__(self) -> Pontive:
@@ -247,6 +266,8 @@ class AsyncPontive(AsyncNamespaces):
     usage: AsyncUsage
     #: As :attr:`Pontive.entitlements`.
     entitlements: AsyncEntitlements
+    #: As :attr:`Pontive.decisions`.
+    decisions: AsyncDecisions
 
     def __init__(
         self,
@@ -265,6 +286,7 @@ class AsyncPontive(AsyncNamespaces):
         http_client: httpx.AsyncClient | None = None,
         env: Mapping[str, str] | None = None,
         on_usage_error: UsageErrorHandler | None = None,
+        on_settle_error: SettleErrorHandler | None = None,
     ) -> None:
         super().__init__(
             AsyncCore(
@@ -286,11 +308,20 @@ class AsyncPontive(AsyncNamespaces):
             )
         )
         payer = _AsyncPayer(self.billing.entitlements, _Customers())
+        on_unavailable = OnUnavailable()
         self.usage = AsyncUsage(self.billing.usage, payer, on_usage_error)
-        self.entitlements = AsyncEntitlements(self.billing.entitlements, payer)
+        self.entitlements = AsyncEntitlements(self.billing.entitlements, payer, on_unavailable)
+        self.decisions = AsyncDecisions(
+            self._core,
+            holds=self.billing.entitlements.holds,
+            usage=self.usage,
+            on_unavailable=on_unavailable,
+            on_settle_error=on_settle_error,
+        )
 
     async def close(self) -> None:
         """As :meth:`Pontive.close`; call it before the event loop ends."""
+        await self.decisions.flush()
         await self.usage.flush()
 
     async def __aenter__(self) -> AsyncPontive:

@@ -6,7 +6,8 @@ Pontive SDK for Python.
 - :class:`AuthorizationClient`: permission checks and listings for a verified principal.
 - Agent approvals (pontive-spec 51): :class:`ApprovalRequiredError`, :class:`ApprovalContext`,
   :func:`details_digest`, and :class:`CibaClient` for an agent asking a person first.
-- :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``).
+- :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``), with
+  ``client.decisions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56).
 - :class:`Platform` and :class:`AsyncPlatform`: the platform API client (``pontive.platform``).
 
 Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, ``pontive.mcp``.
@@ -23,8 +24,10 @@ from .errors import (
     ApprovalRequiredError,
     ApprovalUnavailableError,
     AuthorizationError,
+    AuthorizationRefusedError,
     BearerError,
     ConfigurationError,
+    EntitlementRefusedError,
     ListingTooLargeError,
     PontiveError,
     TokenEndpointError,
@@ -80,6 +83,7 @@ __all__ = [
     "AuthResponse",
     "AuthorizationClient",
     "AuthorizationError",
+    "AuthorizationRefusedError",
     "BackchannelAuthorization",
     "BearerError",
     "CheckDecision",
@@ -87,6 +91,7 @@ __all__ = [
     "CibaClient",
     "ClientCredentials",
     "ConfigurationError",
+    "EntitlementRefusedError",
     "ListingTooLargeError",
     "ManagementCredential",
     "MetadataFetch",

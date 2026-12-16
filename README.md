@@ -22,6 +22,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
+| A paid call: its authorization and its consume or hold in one request | `client.decisions.require_and_consume`, `require_and_hold` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
 | Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
 
@@ -403,11 +404,13 @@ client.usage.from_token(principal, customer_id="cus_…")
 unattributed.
 
 **Who pays.** The `customer_id` you pass wins. Otherwise the token's
-organization's Customer, from `GET /v1/entitlements/customer`, cached for five
-minutes (an organization with none for 30 seconds). With neither, `track`,
-`check` and `consume` raise `CustomerUnresolvedError` (`code`
-`customer_unresolved`) and send nothing. The SDK never creates a Customer:
-create it before its usage.
+organization: `check` and `consume` name it as the `subject`, and billing
+resolves its Customer inside the call; `track` looks the Customer up, since
+ingest takes a `customer_id` only, from `GET /v1/entitlements/customer`,
+cached for five minutes (an organization with none for 30 seconds). A token
+with neither, or an organization with no Customer, raises
+`CustomerUnresolvedError` (`code` `customer_unresolved`). The SDK never
+creates a Customer: create it before its usage.
 
 **Batches.** `track` queues the event and returns. A batch is sent when 500
 events are queued, or a second after the first. A 429, a 5xx or no answer is
@@ -453,6 +456,71 @@ async def lifespan(app: FastAPI):
     yield
     await client.close()
 ```
+
+## Paid calls
+
+A paid call asks once whether the caller may do it and whether it is paid
+for, and consumes or holds in the same request. Its key holds the `decision`
+role.
+
+```python
+from pontive import ResourceRef
+from pontive.management import AsyncPontive
+
+client = AsyncPontive()   # PONTIVE_SECRET_KEY, a key with the decision role
+
+decision = await client.decisions.require_and_consume(
+    principal,                                # what your resource server verified
+    permission="invoice_pay",
+    resource=ResourceRef("invoice", invoice_id),
+    feature="ai_credits", quantity=12,
+    transaction_id=request.headers["idempotency-key"],
+    summary=f"Pay invoice {invoice_id}", details=body,   # what an approver sees, and the approved call
+)
+# allowed here: a refusal raises
+
+async with await client.decisions.require_and_hold(
+    principal, permission="doc_read", resource=ResourceRef("doc", doc_id),
+    lines=[{"feature": "llm_output_tokens", "quantity": 4000, "estimated": True}],
+    transaction_id=request_id,
+) as hold:
+    answer = await model(...)
+    await hold.settle([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])
+```
+
+- **Refusals raise,** each with the decision attached, never its explanation:
+  `AuthorizationRefusedError` (a `BearerError` `403` `insufficient_permission`,
+  with `reason` and `refused_side`), `ApprovalRequiredError` and its siblings,
+  as under [Agent approvals](#agent-approvals), or `EntitlementRefusedError`
+  (`reason`, `limit`; `to_response()` is the `402`
+  `{"error": {"code": <reason>, "limit": …}}`).
+  `pontive.management.decision_response(err)` is the answer for any of them,
+  `429` for `consume_busy` and `503` when Pontive did not answer included.
+- **Scopes first.** `scopes=[...]` are tested against the token before
+  anything is asked; a missing one is a `BearerError` `403` `insufficient_scope`.
+  `AuthorizationClient.check` tests them first too.
+- **One request, always.** No answer is cached: a paid call always asks. The
+  `transaction_id` is yours, one per call and resent on a retry; `consume_busy`
+  is retried after its `Retry-After` up to `deadline` (10 seconds), then raises
+  `ConsumeBusyError`.
+- **Holds.** `require_and_hold` holds the worst case of `lines`, all or none,
+  and returns a `DecisionHold`. `settle(lines)` records the actual usage and
+  `release()` records nothing; both return at once and are sent in the
+  background, retried until billing answers or the hold expires. One billing
+  never took goes to `Pontive(on_settle_error=...)` as a `SettleDeliveryError`;
+  without a handler it is logged. A block that raises before settling releases
+  the hold. A refusal by authorization releases the `transaction_id`'s hold,
+  which a retry after a lost answer may have left held. `client.close()` sends
+  what is left, as interpreter exit does.
+- **Billing down.** When authorization allowed and billing did not answer
+  (`503 entitlement_unavailable`), the call goes ahead only if billing's last
+  answer for that Customer and feature in this process said `on_unavailable`
+  `allow`; its usage is then sent by ingest under the same transaction id,
+  which dedupes against a consume that did land. A feature never answered is
+  refused with `EntitlementUnavailableError`.
+
+`Pontive` is the same, without `await`. `client.decisions.decide(body)` is the
+route itself.
 
 ## Manage your instance
 

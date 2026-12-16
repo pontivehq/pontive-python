@@ -158,6 +158,9 @@ class ApprovalRequiredError(PontiveError):
     ) -> None:
         self.reason = reason
         self.request = request
+        #: The decision that answered it, when ``require_and_consume`` or ``require_and_hold`` asked
+        #: (pontive-spec 56 §6.1), without its explanation.
+        self.decision: Mapping[str, Any] | None = None
         #: Seconds to wait before retrying: the request's, else the answer's.
         self.retry_after = retry_after if retry_after is not None else (request.retry_after if request else None)
         #: The permission (or scope) checked.
@@ -222,3 +225,83 @@ class ApprovalUnavailableError(ApprovalRequiredError):
 
     def __init__(self, message: str, *, permission: str | None = None) -> None:
         super().__init__("approval_unavailable", permission=permission, message=message)
+
+
+# --- decisions (pontive-spec 56 §6.1) ---------------------------------------------
+
+
+def _coarse(decision: Mapping[str, Any]) -> dict[str, Any]:
+    """A decision as an error carries it: the coarse answer, never its explanation (pontive-spec 56 §7.4)."""
+    return {k: v for k, v in decision.items() if k != "explanation"}
+
+
+class AuthorizationRefusedError(BearerError):
+    """
+    A paid call's decision refused by authorization (``refused_by:
+    authorization``): the principal does not hold the permission on the
+    resource (``not_permitted``, with :attr:`refused_side` for a delegated
+    token), its delegation is no longer live (``delegation_inactive``), or the
+    resource is outside the token's organization (``outside_organization``).
+    A :class:`BearerError` ``403`` ``insufficient_permission``, so the
+    framework adapters answer it as they answer any refused token.
+    """
+
+    def __init__(self, decision: Mapping[str, Any]) -> None:
+        #: The decision, without its explanation.
+        self.decision: dict[str, Any] = _coarse(decision)
+        reason = decision.get("reason")
+        #: ``not_permitted``, ``delegation_inactive`` or ``outside_organization``.
+        self.reason: str = reason if isinstance(reason, str) and reason else "not_permitted"
+        authorization = decision.get("authorization")
+        side = authorization.get("refused_side") if isinstance(authorization, Mapping) else None
+        #: For ``not_permitted`` on a delegated token, the side that refused: ``subject``, ``actor`` or ``both``.
+        self.refused_side: str | None = side if isinstance(side, str) else None
+        super().__init__(403, "insufficient_permission", "Bearer", f"Pontive refused the call: {self.reason}")
+
+
+class EntitlementRefusedError(PontiveError):
+    """
+    A paid call's decision refused by billing (``refused_by: entitlement``):
+    :attr:`reason` is ``not_entitled``, ``allowance_exhausted``,
+    ``balance_exhausted``, ``access_restricted``, ``budget_reached`` or
+    ``actor_limit_reached``, and :attr:`limit` the limit that refused, the
+    actor limit on ``actor_limit_reached``. Nothing was recorded or held.
+    :meth:`to_response` is the ``402`` an HTTP API answers.
+    """
+
+    def __init__(self, decision: Mapping[str, Any]) -> None:
+        #: The decision, without its explanation.
+        self.decision: dict[str, Any] = _coarse(decision)
+        entitlement = decision.get("entitlement")
+        entitlement = entitlement if isinstance(entitlement, Mapping) else {}
+        reason = decision.get("reason") or entitlement.get("reason")
+        #: Why billing refused.
+        self.reason: str = reason if isinstance(reason, str) and reason else "not_entitled"
+        limit = entitlement.get("limit")
+        #: The limit that refused, as billing read it; None when the feature has none.
+        self.limit: Mapping[str, Any] | None = limit if isinstance(limit, Mapping) else None
+        feature = entitlement.get("feature")
+        #: In ``hold`` mode, the feature of the line that refused.
+        self.feature: str | None = feature if isinstance(feature, str) and feature else None
+        super().__init__(f"pontive: the call is not paid for: {self.reason}")
+
+    @property
+    def code(self) -> str:
+        return self.reason
+
+    def body(self) -> dict[str, Any]:
+        """The ``402`` body: ``{"error": {"code": <reason>, "limit": …}}``."""
+        err: dict[str, Any] = {"code": self.reason}
+        if self.limit is not None:
+            err["limit"] = dict(self.limit)
+        return {"error": err}
+
+    def headers(self) -> dict[str, str]:
+        return {"cache-control": "no-store"}
+
+    def to_response(self) -> AuthResponse:
+        return AuthResponse(
+            402,
+            [("content-type", "application/json"), *self.headers().items()],
+            json.dumps(self.body()).encode(),
+        )

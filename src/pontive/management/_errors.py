@@ -201,6 +201,24 @@ class ActorLimitMeasureUnsupportedError(UnprocessableEntityError):
     """
 
 
+class AuthorizationUnavailableError(InternalServerError):
+    """
+    503 ``authorization_unavailable``: a decision's authorization half got no
+    answer, so nothing was decided and billing was not asked (pontive-spec 56
+    §5.8). Refused, never allowed: authorization fails closed.
+    """
+
+
+class EntitlementUnavailableError(InternalServerError):
+    """
+    503 ``entitlement_unavailable``: a decision's authorization half answered
+    and billing did not (pontive-spec 56 §5.8). :attr:`details` holds the
+    authorization half. ``require_and_consume`` and ``require_and_hold`` apply
+    the feature's ``on_unavailable`` first, and raise this only when it does
+    not allow the call.
+    """
+
+
 class ConsumeBusyError(RateLimitError):
     """
     429 ``consume_busy``: a consume could not take its lock in time. The client
@@ -237,6 +255,9 @@ _CODE: dict[str, tuple[int, type[APIError]]] = {
     "actor_limit_target_invalid": (422, ActorLimitTargetInvalidError),
     "actor_limit_measure_unsupported": (422, ActorLimitMeasureUnsupportedError),
     "consume_busy": (429, ConsumeBusyError),
+    # Decisions.
+    "authorization_unavailable": (503, AuthorizationUnavailableError),
+    "entitlement_unavailable": (503, EntitlementUnavailableError),
 }
 
 
@@ -308,3 +329,40 @@ class UsageDeliveryError(PontiveError):
         self.events = events
         count = f"{len(events)} usage event{'' if len(events) == 1 else 's'}"
         super().__init__(f"pontive: {count} not stored: {code + ': ' if code else ''}{message}")
+
+
+class SettleDeliveryError(PontiveError):
+    """
+    A hold's settle or release that billing never took (pontive-spec 56 §6.1;
+    57 §7.3). Both are sent off the response path and retried, keyed by the
+    hold id, until billing answers or the hold expires; this is what is left.
+    Passed to the client's ``on_settle_error`` (else logged). An unsettled
+    hold expires at its held amounts.
+
+    :attr:`action` is ``settle``, ``release`` or ``release_by_transaction``;
+    :attr:`code` is billing's refusal (``hold_closed``, ``hold_not_found``,
+    ``hold_lines_invalid``, …), or None for no answer, the cause chained.
+    """
+
+    def __init__(
+        self,
+        code: str | None,
+        message: str,
+        *,
+        action: str,
+        hold_id: str | None,
+        transaction_id: str,
+        lines: list[Any] | None = None,
+    ) -> None:
+        #: Why it was not taken.
+        self.code = code
+        #: ``settle``, ``release`` or ``release_by_transaction``.
+        self.action = action
+        #: The hold, when its id was known.
+        self.hold_id = hold_id
+        #: The hold's transaction id.
+        self.transaction_id = transaction_id
+        #: A settle's lines, as they were sent.
+        self.lines = lines or []
+        what = f"hold {hold_id}" if hold_id else f"the hold of transaction {transaction_id}"
+        super().__init__(f"pontive: {action} of {what} not taken: {code + ': ' if code else ''}{message}")

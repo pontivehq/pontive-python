@@ -8,13 +8,26 @@ their OpenAPI documents. Objects are plain dicts, typed in
 
 ``client.usage`` and ``client.entitlements`` are written by hand: usage,
 checks and consumes attributed to a verified token (``from_token``), and
-usage sent in batches. :func:`actor_limit_reached` reads the actor limit that
-refused off any check or consume, and :func:`metered_limit` a metered
-feature's limit.
+usage sent in batches. So are ``client.decisions.require_and_consume`` and
+``require_and_hold``, beside the generated ``decide``: a paid call's
+authorization and its consume, or its hold, in one request.
+:func:`actor_limit_reached` reads the actor limit that refused off any check
+or consume, and :func:`metered_limit` a metered feature's limit.
 """
 
+from ..errors import AuthorizationRefusedError, EntitlementRefusedError
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
+from ._decisions import (
+    AsyncDecisionHold,
+    AsyncDecisions,
+    DecisionHold,
+    DecisionHoldLine,
+    Decisions,
+    SettleErrorHandler,
+    SettleLine,
+    decision_response,
+)
 from ._errors import (
     ActorLimitConflictError,
     ActorLimitFromPlanError,
@@ -26,10 +39,12 @@ from ._errors import (
     APIConnectionError,
     APIError,
     AuthenticationError,
+    AuthorizationUnavailableError,
     BadRequestError,
     ConflictError,
     ConsumeBusyError,
     CustomerUnresolvedError,
+    EntitlementUnavailableError,
     InternalServerError,
     NotFoundError,
     OrganizationLimitExceededError,
@@ -37,6 +52,7 @@ from ._errors import (
     PreconditionFailedError,
     PreviewStaleError,
     RateLimitError,
+    SettleDeliveryError,
     TenancyModeB2BError,
     UnprocessableEntityError,
     UsageDeliveryError,
@@ -67,6 +83,8 @@ __all__ = [
     "ActorLimitNotEditableError",
     "ActorLimitQuotaReachedError",
     "ActorLimitTargetInvalidError",
+    "AsyncDecisionHold",
+    "AsyncDecisions",
     "AsyncEntitlements",
     "AsyncPage",
     "AsyncPager",
@@ -76,11 +94,18 @@ __all__ = [
     "AsyncUsage",
     "Attribution",
     "AuthenticationError",
+    "AuthorizationRefusedError",
+    "AuthorizationUnavailableError",
     "BadRequestError",
     "ConflictError",
     "ConsumeBusyError",
     "CustomerUnresolvedError",
+    "DecisionHold",
+    "DecisionHoldLine",
+    "Decisions",
     "EntitlementDenialReason",
+    "EntitlementRefusedError",
+    "EntitlementUnavailableError",
     "Entitlements",
     "InternalServerError",
     "NotFoundError",
@@ -91,6 +116,9 @@ __all__ = [
     "PreviewStaleError",
     "RateLimitError",
     "RequestOptions",
+    "SettleDeliveryError",
+    "SettleErrorHandler",
+    "SettleLine",
     "SyncPage",
     "TenancyModeB2BError",
     "TokenEntitlements",
@@ -99,6 +127,7 @@ __all__ = [
     "Usage",
     "UsageDeliveryError",
     "actor_limit_reached",
+    "decision_response",
     "metered_limit",
     "secret_key_region",
     "token_attribution",

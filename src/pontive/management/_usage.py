@@ -4,10 +4,12 @@ beside the generated namespaces (pontive-spec 33, *SDK*; 53 §5.2, §8).
 
 ``from_token(principal)`` fills who used from the token the resource-server
 middleware verified, and who pays: the ``customer_id`` the caller passes,
-else the token's organization's Customer, looked up once and cached.
-``track`` batches events to 500 or one second; a batch is retried on a 429, a
-5xx or no answer with the same transaction ids. ``flush``, the client's
-``close`` and interpreter exit send what is queued.
+else the token's organization's Customer. A check and a consume name the
+organization as their ``subject``, which billing resolves inside the call;
+``track`` looks its Customer up once and caches it, since ingest takes a
+``customer_id`` only. ``track`` batches events to 500 or one second; a batch
+is retried on a 429, a 5xx or no answer with the same transaction ids.
+``flush``, the client's ``close`` and interpreter exit send what is queued.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
         CheckEntitlementResponse,
         ConsumeEntitlementRequest,
         ConsumeEntitlementResponse,
+        EntitlementSubjectInput,
         IngestResult,
         MeteredEntitlement,
         SentUsageEventInput,
@@ -61,6 +64,8 @@ INGEST_RETRIES = 5
 CUSTOMER_TTL = 300.0
 NO_CUSTOMER_TTL = 30.0
 CUSTOMER_CACHE_SIZE = 10_000
+#: Customer and feature pairs whose last ``on_unavailable`` is kept.
+ON_UNAVAILABLE_SIZE = 10_000
 
 #: Receives tracked events that were not stored.
 UsageErrorHandler = Callable[[UsageDeliveryError], None]
@@ -194,6 +199,82 @@ def _found(answer: Any) -> str | None:
 def _not_found(err: APIError) -> bool:
     """``customer_not_found``, which from_token answers as ``customer_unresolved``; any other refusal is raised."""
     return err.status == 404 and err.code == "customer_not_found"
+
+
+def payer_key(principal: Principal, customer_id: str | None) -> str | None:
+    """
+    Who pays, as a key: the Customer named, else the token's organization,
+    whose own Customer pays; None when the token names neither.
+    """
+    if customer_id:
+        return f"customer:{customer_id}"
+    return f"organization:{principal.org_id}" if principal.org_id else None
+
+
+def payer_fields(principal: Principal, customer_id: str | None) -> dict[str, Any]:
+    """
+    Who pays, as a check, a consume or a hold names it: ``customer_id`` when
+    the caller named one, else the token's organization as ``subject``, which
+    billing resolves to its Customer inside the call (pontive-spec 56 §5.7).
+    Raises :class:`CustomerUnresolvedError` when the token names neither.
+    """
+    if customer_id:
+        return {"customer_id": customer_id}
+    if not principal.org_id:
+        raise CustomerUnresolvedError(None)
+    subject: EntitlementSubjectInput = {"type": "organization", "id": principal.org_id}
+    return {"subject": subject}
+
+
+def unresolved(err: APIError, principal: Principal, customer_id: str | None) -> CustomerUnresolvedError | None:
+    """A check, consume or hold by subject answered ``customer_not_found``: the organization has no Customer."""
+    if customer_id or not _not_found(err):
+        return None
+    return CustomerUnresolvedError(principal.org_id)
+
+
+class OnUnavailable:
+    """
+    The last ``on_unavailable`` billing answered for each Customer and feature,
+    kept in memory (pontive-spec 56 §5.8, the plan's U2): what a decision
+    applies to a feature while billing does not answer. A feature never seen
+    has none, and is refused. Every check, consume and hold answer that names
+    one updates it, the client's decisions and ``from_token``'s alike.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str], str] = {}
+
+    def get(self, payer: str | None, feature: str) -> str | None:
+        if payer is None:
+            return None
+        with self._lock:
+            return self._entries.get((payer, feature))
+
+    def put(self, payer: str | None, feature: str, value: object) -> None:
+        if payer is None or not feature or value not in ("allow", "deny"):
+            return
+        assert isinstance(value, str)
+        with self._lock:
+            self._entries.pop((payer, feature), None)
+            while len(self._entries) >= ON_UNAVAILABLE_SIZE:
+                del self._entries[next(iter(self._entries))]
+            self._entries[(payer, feature)] = value
+
+    def learn(self, payer: str | None, feature: str | None, answer: object) -> None:
+        """
+        Keeps what an entitlement answer says: a check's or a consume's
+        ``on_unavailable`` for ``feature``, or a hold's, by feature.
+        """
+        if not isinstance(answer, dict):
+            return
+        value = answer.get("on_unavailable")
+        if isinstance(value, dict):
+            for key, by_feature in value.items():
+                self.put(payer, key, by_feature)
+        elif feature:
+            self.put(payer, feature, value)
 
 
 class _SyncPayer:
@@ -750,9 +831,9 @@ class AsyncTokenUsage(_FromToken):
 
 
 def _check_body(
-    customer_id: str, feature: str, quantity: Quantity | None, attribution: Attribution
+    payer: Mapping[str, Any], feature: str, quantity: Quantity | None, attribution: Attribution
 ) -> CheckEntitlementRequest:
-    body: CheckEntitlementRequest = {"customer_id": customer_id, "feature": feature}
+    body = cast("CheckEntitlementRequest", {**payer, "feature": feature})
     if quantity is not None:
         body["quantity"] = _decimal(quantity)
     _attribute(body, attribution)
@@ -760,7 +841,7 @@ def _check_body(
 
 
 def _consume_body(
-    customer_id: str,
+    payer: Mapping[str, Any],
     feature: str,
     transaction_id: str,
     quantity: Quantity | None,
@@ -768,11 +849,7 @@ def _consume_body(
     properties: Mapping[str, PropertyValue] | None,
     attribution: Attribution,
 ) -> ConsumeEntitlementRequest:
-    body: ConsumeEntitlementRequest = {
-        "customer_id": customer_id,
-        "feature": feature,
-        "transaction_id": transaction_id,
-    }
+    body = cast("ConsumeEntitlementRequest", {**payer, "feature": feature, "transaction_id": transaction_id})
     if quantity is not None:
         body["quantity"] = _decimal(quantity)
     if event_type:
@@ -841,9 +918,10 @@ class Entitlements:
     takes the same bodies with the attribution yours to fill.
     """
 
-    def __init__(self, api: BillingEntitlements, payer: _SyncPayer) -> None:
+    def __init__(self, api: BillingEntitlements, payer: _SyncPayer, on_unavailable: OnUnavailable) -> None:
         self._api = api
         self._payer = payer
+        self._on_unavailable = on_unavailable
 
     def from_token(self, principal: Principal, *, customer_id: str | None = None) -> TokenEntitlements:
         """As :meth:`Usage.from_token`: who used from the token, who pays from ``customer_id`` or its organization."""
@@ -853,9 +931,10 @@ class Entitlements:
 class AsyncEntitlements:
     """:class:`Entitlements` for asyncio."""
 
-    def __init__(self, api: AsyncBillingEntitlements, payer: _AsyncPayer) -> None:
+    def __init__(self, api: AsyncBillingEntitlements, payer: _AsyncPayer, on_unavailable: OnUnavailable) -> None:
         self._api = api
         self._payer = payer
+        self._on_unavailable = on_unavailable
 
     def from_token(self, principal: Principal, *, customer_id: str | None = None) -> AsyncTokenEntitlements:
         """As :meth:`Entitlements.from_token`."""
@@ -865,8 +944,11 @@ class AsyncEntitlements:
 class TokenEntitlements(_FromToken):
     """
     ``client.entitlements.from_token(principal)``: checks and consumes billed
-    to the token's Customer and attributed to it. With no Customer each raises
-    :class:`CustomerUnresolvedError` and nothing is sent.
+    to the token's Customer and attributed to it. Each names the ``customer_id``
+    passed to ``from_token``, else the token's organization as its ``subject``,
+    which billing resolves to its Customer inside the call, with no lookup of
+    the SDK's (pontive-spec 56 §5.7). With neither, or an organization that has
+    no Customer, each raises :class:`CustomerUnresolvedError`.
     """
 
     def __init__(self, entitlements: Entitlements, principal: Principal, customer_id: str | None) -> None:
@@ -874,8 +956,11 @@ class TokenEntitlements(_FromToken):
         self._entitlements = entitlements
 
     def resolve_customer(self) -> str:
-        """As :meth:`TokenUsage.resolve_customer`."""
+        """As :meth:`TokenUsage.resolve_customer`: looked up and cached. A check or consume needs no lookup."""
         return self._entitlements._payer.resolve(self._principal, self._customer_id)
+
+    def _learn(self, feature: str, answer: object) -> None:
+        self._entitlements._on_unavailable.learn(payer_key(self._principal, self._customer_id), feature, answer)
 
     def check(
         self, feature: str, *, quantity: Quantity | None = None, request_options: RequestOptions | None = None
@@ -887,8 +972,16 @@ class TokenEntitlements(_FromToken):
         actor limit that refused (:func:`actor_limit_reached`). ``warnings``
         lists attribution billing dropped (``invalid_actor``).
         """
-        body = _check_body(self.resolve_customer(), feature, quantity, self.attribution)
-        return self._entitlements._api.check(body, request_options=request_options)
+        body = _check_body(payer_fields(self._principal, self._customer_id), feature, quantity, self.attribution)
+        try:
+            answer = self._entitlements._api.check(body, request_options=request_options)
+        except APIError as err:
+            refused = unresolved(err, self._principal, self._customer_id)
+            if refused is None:
+                raise
+            raise refused from err
+        self._learn(feature, answer)
+        return answer
 
     def consume(
         self,
@@ -909,10 +1002,17 @@ class TokenEntitlements(_FromToken):
         after the retries raises :class:`ConsumeBusyError`.
         """
         _need_transaction_id(transaction_id)
-        body = _consume_body(
-            self.resolve_customer(), feature, transaction_id, quantity, event_type, properties, self.attribution
-        )
-        return self._entitlements._api.consume(body, request_options=request_options)
+        payer = payer_fields(self._principal, self._customer_id)
+        body = _consume_body(payer, feature, transaction_id, quantity, event_type, properties, self.attribution)
+        try:
+            answer = self._entitlements._api.consume(body, request_options=request_options)
+        except APIError as err:
+            refused = unresolved(err, self._principal, self._customer_id)
+            if refused is None:
+                raise
+            raise refused from err
+        self._learn(feature, answer)
+        return answer
 
 
 class AsyncTokenEntitlements(_FromToken):
@@ -926,12 +1026,23 @@ class AsyncTokenEntitlements(_FromToken):
         """As :meth:`TokenUsage.resolve_customer`."""
         return await self._entitlements._payer.resolve(self._principal, self._customer_id)
 
+    def _learn(self, feature: str, answer: object) -> None:
+        self._entitlements._on_unavailable.learn(payer_key(self._principal, self._customer_id), feature, answer)
+
     async def check(
         self, feature: str, *, quantity: Quantity | None = None, request_options: RequestOptions | None = None
     ) -> CheckEntitlementResponse:
         """As :meth:`TokenEntitlements.check`."""
-        body = _check_body(await self.resolve_customer(), feature, quantity, self.attribution)
-        return await self._entitlements._api.check(body, request_options=request_options)
+        body = _check_body(payer_fields(self._principal, self._customer_id), feature, quantity, self.attribution)
+        try:
+            answer = await self._entitlements._api.check(body, request_options=request_options)
+        except APIError as err:
+            refused = unresolved(err, self._principal, self._customer_id)
+            if refused is None:
+                raise
+            raise refused from err
+        self._learn(feature, answer)
+        return answer
 
     async def consume(
         self,
@@ -945,7 +1056,14 @@ class AsyncTokenEntitlements(_FromToken):
     ) -> ConsumeEntitlementResponse:
         """As :meth:`TokenEntitlements.consume`."""
         _need_transaction_id(transaction_id)
-        body = _consume_body(
-            await self.resolve_customer(), feature, transaction_id, quantity, event_type, properties, self.attribution
-        )
-        return await self._entitlements._api.consume(body, request_options=request_options)
+        payer = payer_fields(self._principal, self._customer_id)
+        body = _consume_body(payer, feature, transaction_id, quantity, event_type, properties, self.attribution)
+        try:
+            answer = await self._entitlements._api.consume(body, request_options=request_options)
+        except APIError as err:
+            refused = unresolved(err, self._principal, self._customer_id)
+            if refused is None:
+                raise
+            raise refused from err
+        self._learn(feature, answer)
+        return answer
