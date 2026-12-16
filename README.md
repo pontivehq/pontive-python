@@ -721,7 +721,8 @@ list is awaited for its first page or walked with `async for`.
   `ActorLimitQuotaReachedError` and `ActorLimitFromPlanError` (409),
   `ActorLimitNotAllowedError` and `ActorLimitNotEditableError` (403),
   `ActorLimitTargetInvalidError` and `ActorLimitMeasureUnsupportedError`
-  (422).
+  (422). An install past an installed-agent limit raises
+  `InstalledAgentLimitReachedError` (409).
 - **Headers.** `request_options={"on_response": callback}` sees each response,
   for a header such as the `ETag` an `if_match=` update needs.
 - **Billing** is typed like the rest: `client.billing.customers.create({"name":
@@ -729,6 +730,74 @@ list is awaited for its first page or walked with `async for`.
   (TypedDicts).
 The client is generated from the management API's OpenAPI documents;
 `pontive/management/_generated` is not edited by hand.
+
+### Agents priced by how many are installed
+
+A subscription in quantity mode `agents` bills the distinct agents installed
+in a customer's organization that its `agents` filter counts, raised to `min`
+and capped at `max`: `definer` `instance`, `organization` or `any`, with
+`keys`, at most 20, naming instance agents by their key. Each filter with a
+`max` caps installs too: billing writes it to the organization as its
+`billing` installed-agent limit, and lists it as `agent_limits` in the
+Customer's access. An instance admin or your backend sets `manual` limits.
+
+```python
+from pontive.management import InstalledAgentLimitReachedError, agent_limits_reached
+
+client.billing.packages.create({
+    "key": "team", "name": "Team", "rate_card_id": "rc_…",
+    "subscriptions": [{"product_id": "prod_agents", "quantity": {
+        "mode": "agents", "agents": {"definer": "instance", "keys": ["research"]}, "max": "10"}}],
+})
+client.billing.customers.get_access("cus_…")["agent_limits"]   # [{"agents": {...}, "limit": 10}]
+
+client.organizations.replace_agent_limits(org, "manual", {"limits": [
+    {"agents": {"definer": "any"}, "limit": 25},
+]})
+limits = client.organizations.get_agent_limits(org)   # an org member's agent-read token may read it
+for entry in limits["agent_limit_effective"]:
+    print(f"{entry['count']} of {entry['limit']}")      # 4 of 10
+if agent_limits_reached(limits, definer="instance", key="research"):
+    ...   # one more research agent would pass a limit: disable Install
+
+try:
+    client.organizations.create_agent_installation(org, {"agent_id": "agt_…"})
+except InstalledAgentLimitReachedError as err:
+    err.agents, err.limit   # {"definer": "instance", "keys": ["research"]}, 10
+```
+
+An organization's creation of its own agent, and a resume, are refused the
+same way; lowering a limit removes no installation. `agent_filter_counts(agents,
+definer=..., key=...)` says whether a filter counts an agent, as an
+installation's `definer` and `agent_key` name it. `QuantityMode`,
+`AgentDefiner` and `AgentLimitSource` type the values.
+
+### Catalog templates
+
+Billing renders catalog templates, such as `ai_credits_starter`: prepaid AI
+credits over token meters priced per model, with a free plan, a per-seat plan
+and an agents add-on. A render is
+an ordinary catalog document; import it with `mode` `create_only`, which adds
+what the catalog lacks and reports everything else as a conflict, so a
+template never changes what you have.
+
+```python
+for template in client.billing.catalog.templates.list():
+    print(template["key"], template["version"], [p["key"] for p in template["parameters"]])
+
+rendered = client.billing.catalog.templates.render("ai_credits_starter", {
+    "parameters": {"key_prefix": "acme", "agent_price": "25"},   # each one left out at its default
+})
+plan = client.billing.catalog.import_({"document": rendered["document"], "mode": "create_only"})  # a dry run
+client.billing.catalog.import_({"document": rendered["document"], "mode": "create_only", "dry_run": False})
+```
+
+`render(template)` with no body renders the latest version at its defaults;
+`version` picks another of `template["versions"]`. An unknown template is
+`NotFoundError` (`template_not_found`); a parameter out of its bounds is
+`UnprocessableEntityError` (`template_parameters_invalid`), with one `details`
+entry per parameter. Meter LLM calls against a render with the same prefix:
+`bind(preset="ai_credits_starter", key_prefix="acme")`.
 
 ### The platform API
 

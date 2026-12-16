@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import email.utils
+import json
 import math
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
 from ..errors import PontiveError
+
+if TYPE_CHECKING:
+    from ._generated.types import OrganizationAgentFilter
 
 
 class APIError(PontiveError):
@@ -201,6 +205,54 @@ class ActorLimitMeasureUnsupportedError(UnprocessableEntityError):
     """
 
 
+# --- installed-agent limits (pontive-spec 57 §6.5) ----------------------------------
+
+
+class InstalledAgentLimitReachedError(ConflictError):
+    """
+    409 ``installed_agent_limit_reached``: an install, an organization
+    agent's creation or a resume would take the organization past one of its
+    installed-agent limits, so nothing was written. :attr:`agents` is that
+    limit's agents filter and :attr:`limit` its limit, read off the error's
+    ``details``; :func:`~pontive.management.agent_limits_reached` says ahead
+    of time which limits an install would pass::
+
+        try:
+            client.organizations.create_agent_installation(org, {"agent_id": agent_id})
+        except pontive.management.InstalledAgentLimitReachedError as err:
+            ...  # err.agents == {"definer": "instance", "keys": ["research"]}, err.limit == 3
+    """
+
+    def __init__(self, status: int, headers: httpx.Headers, body: Any) -> None:
+        super().__init__(status, headers, body)
+        found = {d.get("field"): d.get("message") for d in self.details if isinstance(d, dict)}
+        #: The limit's agents filter: ``definer``, with ``keys`` or ``except_keys``; None when not named.
+        self.agents: OrganizationAgentFilter | None = _agent_filter(found.get("agents"))
+        #: The limit: at most this many distinct agents the filter counts; None when not named.
+        self.limit: int | None = _whole(found.get("limit"))
+
+
+def _agent_filter(text: object) -> OrganizationAgentFilter | None:
+    """A detail's agents filter, sent as its JSON."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return cast("OrganizationAgentFilter", value) if isinstance(value, dict) else None
+
+
+def _whole(text: object) -> int | None:
+    """A detail's whole number, sent as its digits."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
 class AuthorizationUnavailableError(InternalServerError):
     """
     503 ``authorization_unavailable``: a decision's authorization half got no
@@ -255,6 +307,8 @@ _CODE: dict[str, tuple[int, type[APIError]]] = {
     "actor_limit_target_invalid": (422, ActorLimitTargetInvalidError),
     "actor_limit_measure_unsupported": (422, ActorLimitMeasureUnsupportedError),
     "consume_busy": (429, ConsumeBusyError),
+    # Installed-agent limits.
+    "installed_agent_limit_reached": (409, InstalledAgentLimitReachedError),
     # Decisions.
     "authorization_unavailable": (503, AuthorizationUnavailableError),
     "entitlement_unavailable": (503, EntitlementUnavailableError),

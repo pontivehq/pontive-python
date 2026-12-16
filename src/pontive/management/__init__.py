@@ -13,9 +13,19 @@ usage sent in batches. So are ``client.decisions.require_and_consume`` and
 authorization and its consume, or its hold, in one request.
 :func:`actor_limit_reached` reads the actor limit that refused off any check
 or consume, and :func:`metered_limit` a metered feature's limit.
+
+Agents priced by how many are installed (pontive-spec 57): a subscription's
+quantity mode ``agents`` (:data:`QuantityMode`), an organization's
+installed-agent limits by source (:data:`AgentLimitSource`), and
+:func:`agent_filter_counts` and :func:`agent_limits_reached` over the filter
+both count by. An install past a limit raises
+:class:`InstalledAgentLimitReachedError`. ``client.billing.catalog.templates``
+lists the catalog templates billing renders, such as ``ai_credits_starter``,
+and renders one into a catalog document to import.
 """
 
 from ..errors import AuthorizationRefusedError, EntitlementRefusedError
+from ._agents import AgentDefiner, AgentLimitSource, QuantityMode, agent_filter_counts, agent_limits_reached
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
 from ._decisions import (
@@ -45,6 +55,7 @@ from ._errors import (
     ConsumeBusyError,
     CustomerUnresolvedError,
     EntitlementUnavailableError,
+    InstalledAgentLimitReachedError,
     InternalServerError,
     NotFoundError,
     OrganizationLimitExceededError,
@@ -83,6 +94,8 @@ __all__ = [
     "ActorLimitNotEditableError",
     "ActorLimitQuotaReachedError",
     "ActorLimitTargetInvalidError",
+    "AgentDefiner",
+    "AgentLimitSource",
     "AsyncDecisionHold",
     "AsyncDecisions",
     "AsyncEntitlements",
@@ -107,6 +120,7 @@ __all__ = [
     "EntitlementRefusedError",
     "EntitlementUnavailableError",
     "Entitlements",
+    "InstalledAgentLimitReachedError",
     "InternalServerError",
     "NotFoundError",
     "OrganizationLimitExceededError",
@@ -114,6 +128,7 @@ __all__ = [
     "Pontive",
     "PreconditionFailedError",
     "PreviewStaleError",
+    "QuantityMode",
     "RateLimitError",
     "RequestOptions",
     "SettleDeliveryError",
@@ -127,6 +142,8 @@ __all__ = [
     "Usage",
     "UsageDeliveryError",
     "actor_limit_reached",
+    "agent_filter_counts",
+    "agent_limits_reached",
     "decision_response",
     "metered_limit",
     "secret_key_region",
