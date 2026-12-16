@@ -33,6 +33,7 @@ from pontive.management import (
     AuthorizationUnavailableError,
     ConsumeBusyError,
     DecisionHold,
+    DecisionHoldLine,
     Decisions,
     EntitlementUnavailableError,
     Pontive,
@@ -514,7 +515,8 @@ def test_on_unavailable_allow_lets_the_call_through_and_sends_its_usage(api: Fak
     assert decision.get("entitlement_unavailable") is True
     assert decision["transaction_id"] == "mcp_s81:18"
     client.close()
-    # The consume is sent once billing answers, with the same transaction_id: it dedupes against one that landed.
+    # Recorded without deciding once billing answers, under the same transaction_id: a consume that
+    # landed recorded its event under that id, and billing answers it replayed.
     assert api.bodies("/v1/entitlements/consume") == [
         {
             "subject": {"type": "organization", "id": "org_acme"},
@@ -525,6 +527,7 @@ def test_on_unavailable_allow_lets_the_call_through_and_sends_its_usage(api: Fak
             "properties": {"tool": "pay_invoice"},
             "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"},
             "on_behalf_of": {"type": "user", "id": "user_alice"},
+            "record_only": True,
         }
     ]
     assert api.settle_errors == []
@@ -569,20 +572,19 @@ def test_billing_down_before_the_approval_is_refused(api: FakeAuthz) -> None:
         pay(client, transaction_id="t2")
 
 
-def test_a_consume_billing_refuses_once_it_answers_is_reported(api: FakeAuthz) -> None:
+def test_a_late_write_billing_refuses_once_it_answers_is_reported(api: FakeAuthz) -> None:
     client = api.sync_client()
     pay(client)
     api.decision = lambda body, n: error(503, "entitlement_unavailable", AUTHZ_ALLOWED)
-    api.consume = lambda body, n: (
-        error(503, "unavailable")
-        if n == 1
-        else reply(200, {**consumed()["entitlement"], "allowed": False, "reason": "balance_exhausted"})
-    )
+    # Retried while billing does not answer; a record-only consume is refused only on validation, or
+    # while billing is off.
+    api.consume = lambda body, n: error(503, "unavailable") if n == 1 else error(403, "module_required")
     pay(client, transaction_id="t2")
     _decisions_wait(lambda: len(api.to("/v1/entitlements/consume")) == 2)
     client.close()
     (failure,) = api.settle_errors
-    assert (failure.action, failure.code, failure.transaction_id) == ("consume", "balance_exhausted", "t2")
+    assert (failure.action, failure.code, failure.transaction_id) == ("consume", "module_required", "t2")
+    assert all(body["record_only"] is True for body in api.bodies("/v1/entitlements/consume"))
 
 
 # --- hold -----------------------------------------------------------------------------
@@ -710,7 +712,7 @@ def test_other_refusals_release_nothing(api: FakeAuthz) -> None:
     assert api.to("/v1/entitlements/holds/release") == []
 
 
-def test_a_hold_billing_did_not_answer_holds_and_settles_once_it_does(api: FakeAuthz) -> None:
+def test_a_hold_billing_did_not_answer_records_each_settled_line_once_it_does(api: FakeAuthz) -> None:
     api.decision = lambda body, n: reply(200, held())
     client = api.sync_client()
     lines = [
@@ -732,33 +734,70 @@ def test_a_hold_billing_did_not_answer_holds_and_settles_once_it_does(api: FakeA
     ]
     handle.settle(settled)  # type: ignore[arg-type]
     client.close()
-    assert api.bodies("/v1/entitlements/holds") == [
+    # Nothing is held or settled: each line is recorded without deciding, under the id billing's settle
+    # or expiry gives the event of the held line it settles, {transaction_id}:{n}. Each settle line takes
+    # the first held line of its feature, so output is line 2 and input line 1, whatever the settle's
+    # order. The held line's event type and properties are set under the settle line's.
+    assert api.to("/v1/entitlements/holds") == []
+    assert api.to("/v1/entitlements/holds/hold_late/settle") == []
+    who = {
+        "subject": {"type": "organization", "id": "org_acme"},
+        "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"},
+        "on_behalf_of": {"type": "user", "id": "user_alice"},
+        "record_only": True,
+        "event_type": "llm_call",
+    }
+    assert api.bodies("/v1/entitlements/consume") == [
+        {**who, "feature": "llm_output_tokens", "transaction_id": "t2:2", "quantity": "412"},
         {
-            "subject": {"type": "organization", "id": "org_acme"},
-            "transaction_id": "t2",
-            "lines": [
-                {
-                    "feature": "llm_input_tokens",
-                    "quantity": "2000",
-                    "event_type": "llm_call",
-                    "properties": {"model": "m"},
-                },
-                {"feature": "llm_output_tokens", "quantity": "1000", "event_type": "llm_call"},
-            ],
-            "ttl": 120,
-            "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"},
-            "on_behalf_of": {"type": "user", "id": "user_alice"},
-        }
-    ]
-    assert api.bodies("/v1/entitlements/holds/hold_late/settle") == [
-        {
-            "lines": [
-                {"feature": "llm_output_tokens", "quantity": "412"},
-                {"feature": "llm_input_tokens", "quantity": "1830", "properties": {"cached": False}},
-            ]
-        }
+            **who,
+            "feature": "llm_input_tokens",
+            "transaction_id": "t2:1",
+            "quantity": "1830",
+            "properties": {"model": "m", "cached": False},
+        },
     ]
     assert api.settle_errors == []
+    # Each record-only answer's on_unavailable is learned for its line's feature.
+    assert client.decisions._on_unavailable.get("organization:org_acme", "llm_input_tokens") == "allow"
+
+
+def test_a_late_hold_numbers_lines_as_billing_settles_them(api: FakeAuthz) -> None:
+    api.decision = lambda body, n: reply(
+        200, held(on_unavailable={"llm_input_tokens": "allow", "llm_output_tokens": "allow"})
+    )
+    client = api.sync_client()
+    hold(client).release()
+    lines = [
+        {"feature": "llm_input_tokens", "quantity": 2000, "properties": {"part": "a"}},
+        {"feature": "llm_output_tokens", "quantity": 1000},
+        {"feature": "llm_input_tokens", "quantity": 500, "properties": {"part": "b"}},
+    ]
+    api.decision = lambda body, n: error(503, "entitlement_unavailable", AUTHZ_ALLOWED)
+    # Two lines of one feature take its held lines in order; a line of zero records nothing, as in a settle.
+    hold(client, lines=lines, transaction_id="t2").settle(
+        [
+            {"feature": "llm_input_tokens", "quantity": 1800},
+            {"feature": "llm_output_tokens", "quantity": 0},
+            {"feature": "llm_input_tokens", "quantity": 450, "properties": {"part": "c"}},
+        ]
+    )
+    # A settle naming a feature the hold has not is refused before anything is sent.
+    hold(client, lines=lines, transaction_id="t3").settle([{"feature": "llm_cached_input_tokens", "quantity": 1}])
+    client.close()
+    assert [
+        (b["transaction_id"], b["quantity"], b.get("properties")) for b in api.bodies("/v1/entitlements/consume")
+    ] == [
+        ("t2:1", "1800", {"part": "a"}),
+        ("t2:3", "450", {"part": "c"}),
+    ]
+    (failure,) = api.settle_errors
+    assert (failure.action, failure.code, failure.transaction_id, failure.hold_id) == (
+        "settle",
+        "hold_lines_invalid",
+        "t3",
+        None,
+    )
 
 
 def test_a_hold_billing_did_not_answer_and_released_sends_nothing(api: FakeAuthz) -> None:
@@ -881,7 +920,50 @@ async def test_async_on_unavailable(api: FakeAuthz) -> None:
     )
     assert decision["entitlement"] is None
     await client.close()
-    assert [b["transaction_id"] for b in api.bodies("/v1/entitlements/consume")] == ["t2"]
+    assert [(b["transaction_id"], b["record_only"]) for b in api.bodies("/v1/entitlements/consume")] == [("t2", True)]
+
+
+async def test_async_a_late_hold_records_each_line(api: FakeAuthz) -> None:
+    api.decision = lambda body, n: reply(200, held())
+    client = api.async_client()
+    lines: list[DecisionHoldLine] = [
+        {"feature": "llm_input_tokens", "quantity": 2000, "event_type": "llm_call", "properties": {"call": True}},
+        {"feature": "llm_output_tokens", "quantity": 1000, "event_type": "llm_call"},
+    ]
+    api.decision = lambda body, n: reply(
+        200, held(on_unavailable={"llm_input_tokens": "allow", "llm_output_tokens": "allow"})
+    )
+    await (
+        await client.decisions.require_and_hold(
+            principal(), permission="p", resource=INVOICE, lines=lines, transaction_id="t1"
+        )
+    ).release()
+    api.decision = lambda body, n: error(503, "entitlement_unavailable", AUTHZ_ALLOWED)
+    api.consume = lambda body, n: error(503, "unavailable") if n == 2 else reply(200, consumed()["entitlement"])
+    handle = await client.decisions.require_and_hold(
+        principal(), permission="p", resource=INVOICE, lines=lines, transaction_id="t2"
+    )
+    assert handle.hold_id is None
+    await handle.settle(
+        [{"feature": "llm_input_tokens", "quantity": 1830}, {"feature": "llm_output_tokens", "quantity": 7}]
+    )
+    for _ in range(500):  # the retry, on the loop
+        if len(api.to("/v1/entitlements/consume")) == 4:
+            break
+        await asyncio.sleep(0.005)
+    await client.close()
+    # The second line got no answer: the write is sent again, the first line answered replayed.
+    assert [
+        (b["transaction_id"], b["quantity"], b["record_only"], b.get("properties"))
+        for b in api.bodies("/v1/entitlements/consume")
+    ] == [
+        ("t2:1", "1830", True, {"call": True}),
+        ("t2:2", "7", True, None),
+        ("t2:1", "1830", True, {"call": True}),
+        ("t2:2", "7", True, None),
+    ]
+    assert api.to("/v1/entitlements/holds") == []
+    assert api.settle_errors == []
 
 
 def test_async_settles_left_when_the_loop_ends_are_sent_at_exit(api: FakeAuthz) -> None:

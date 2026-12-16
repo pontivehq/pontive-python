@@ -523,10 +523,14 @@ async with await client.decisions.require_and_hold(
   (`503 entitlement_unavailable`), the call goes ahead only if billing's last
   answer for that Customer and every feature in this process said
   `on_unavailable` `allow`. The decision then has `entitlement` None and
-  `entitlement_unavailable` true, and the consume is sent in the background
-  with the same transaction id once billing answers, so it never counts twice;
-  a hold's settle holds the lines first, then settles them. A feature never
-  answered is refused with `EntitlementUnavailableError`.
+  `entitlement_unavailable` true, and its usage is recorded in the background
+  once billing answers, by billing's record-only consume, which records
+  without deciding: under the same transaction id in consume mode, and in
+  hold mode one per settled line under `{transaction_id}:{n}`, the id a settle
+  of the n-th held line gives its event. A write that landed after all, a
+  consume or a hold later settled or expired, answers those events, so the
+  usage never counts twice. A feature never answered is refused with
+  `EntitlementUnavailableError`.
 
 `Pontive` is the same, without `await`. `client.decisions.decide(body)` is the
 route itself.
@@ -650,9 +654,11 @@ keep their own.
   characters: the n-th call of the binding is `{transaction_id}.{n}`; a
   function is given each call's `pontive.ai.MeteredRequest`).
 - **Billing down** applies each feature's last `on_unavailable`, as paid calls
-  do; when all allow, the call goes ahead and its usage is held and settled
-  once billing answers. Otherwise the hold whose answer was lost is released
-  by its transaction id.
+  do; when all allow, the call goes ahead and its usage is recorded once
+  billing answers, one record-only consume per settle line under
+  `{transaction_id}:{n}`, as a hold-mode paid call's is, the call marker
+  included. Otherwise the hold whose answer was lost is released by its
+  transaction id.
 
 `bind(feature=...)` takes one feature for every input and output token, or
 `{"input": ..., "output": ..., "cached_input": ..., "cache_write": ..., "requests": ...}`,

@@ -98,8 +98,26 @@ def refused(reason: str = "balance_exhausted") -> dict[str, Any]:
     }
 
 
+def recorded(event_id: str = "usage_1", **kw: Any) -> dict[str, Any]:
+    """A record-only consume's answer: allowed, with no value or limit."""
+    return {
+        "object": "entitlement_consumption",
+        "allowed": True,
+        "reason": None,
+        "value": None,
+        "limit": None,
+        "event_id": event_id,
+        "replayed": False,
+        "warnings": [],
+        "explanation": None,
+        "customer_id": "cus_acme",
+        "on_unavailable": "allow",
+        **kw,
+    }
+
+
 class Billing:
-    """The authz host's hold routes."""
+    """The authz host's hold and consume routes."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -113,6 +131,7 @@ class Billing:
         self.release_by_transaction: Callable[[dict[str, Any]], httpx.Response] = lambda body: error(
             404, "hold_not_found"
         )
+        self.consume: Callable[[dict[str, Any]], httpx.Response] = lambda body: reply(200, recorded())
         self.settle_errors: list[SettleDeliveryError] = []
         self.sleeps: list[float] = []
         self._lock = threading.Lock()
@@ -122,6 +141,8 @@ class Billing:
         body = json.loads(request.content) if request.content else {}
         with self._lock:
             self.calls.append((path, body))
+        if path == "/v1/entitlements/consume":
+            return self.consume(body)
         if path == "/v1/entitlements/holds":
             if self.holds:
                 return self.holds.pop(0)(body)
@@ -1111,16 +1132,84 @@ def test_billing_down_with_every_feature_allowed_goes_ahead_and_writes_late(
     with starter(client, transaction_id="late_1"):
         ask(claude)
     client.close()
-    late = [h for h in billing.to("/holds") if h["transaction_id"] == "late_1"]
-    assert len(late) == 2
-    # The hold the call would have made, then the settle of its usage, each marking the call once.
-    assert late[1] == late[0]
-    assert [line["properties"].get("call") for line in late[1]["lines"]] == [True, None, None, None]
-    settles = billing.to("/settle")
-    assert [(line["feature"], line["quantity"], line["properties"].get("call")) for line in settles[-1]["lines"]] == [
-        ("llm_input_tokens", "12", True),
-        ("llm_output_tokens", "5", None),
+    # The hold that got no answer is the only one: nothing is held or settled after the call.
+    assert [h["transaction_id"] for h in billing.to("/holds")][-1] == "late_1"
+    assert len(billing.to("/settle")) == 1
+    # Each settle line is recorded without deciding, under the id a settle of its held line gives its
+    # event, {transaction_id}:{n}: input is held line 1, output held line 4. The held line's properties
+    # are set under the settle line's, as a settle records them, so the call is marked once.
+    assert billing.to("/v1/entitlements/consume") == [
+        {
+            "subject": {"type": "organization", "id": "org_acme"},
+            "feature": "llm_input_tokens",
+            "transaction_id": "late_1:1",
+            "record_only": True,
+            "quantity": "12",
+            "event_type": "llm_call",
+            "properties": {"provider": "anthropic", "model": MODEL, "call": True, "request_id": "req_a"},
+            "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"},
+            "on_behalf_of": {"type": "user", "id": "user_alice"},
+        },
+        {
+            "subject": {"type": "organization", "id": "org_acme"},
+            "feature": "llm_output_tokens",
+            "transaction_id": "late_1:4",
+            "record_only": True,
+            "quantity": "5",
+            "event_type": "llm_call",
+            "properties": {"provider": "anthropic", "model": MODEL, "request_id": "req_a"},
+            "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"},
+            "on_behalf_of": {"type": "user", "id": "user_alice"},
+        },
     ]
+    assert billing.to("/holds/release") == []
+    assert billing.settle_errors == []
+
+
+def test_a_late_write_billing_answers_late_is_retried_line_by_line(billing: Billing, provider: Provider) -> None:
+    client = billing.sync_client()
+    claude = provider.claude()
+    with starter(client):
+        ask(claude)
+    billing.holds = [lambda b: error(503, "entitlement_unavailable")]
+    answers = iter([recorded("usage_1"), None, recorded("usage_1", replayed=True), recorded("usage_2")])
+
+    def consume(body: dict[str, Any]) -> httpx.Response:
+        answer = next(answers)
+        return reply(200, answer) if answer is not None else error(503, "unavailable")
+
+    billing.consume = consume
+    with starter(client, transaction_id="late_2"):
+        ask(claude)
+    client.close()
+    # A retry sends every line again: the line recorded already is answered replayed, never twice.
+    assert [b["transaction_id"] for b in billing.to("/v1/entitlements/consume")] == [
+        "late_2:1",
+        "late_2:4",
+        "late_2:1",
+        "late_2:4",
+    ]
+    assert billing.settle_errors == []
+
+
+def test_a_late_write_billing_refuses_is_reported(billing: Billing, provider: Provider) -> None:
+    client = billing.sync_client()
+    claude = provider.claude()
+    with starter(client):
+        ask(claude)
+    billing.holds = [lambda b: error(503, "entitlement_unavailable")]
+    billing.consume = lambda body: error(403, "module_required")
+    with starter(client, transaction_id="late_3"):
+        ask(claude)
+    client.close()
+    (failure,) = billing.settle_errors
+    assert (failure.action, failure.code, failure.transaction_id, failure.hold_id) == (
+        "settle",
+        "module_required",
+        "late_3",
+        None,
+    )
+    assert len(billing.to("/v1/entitlements/consume")) == 1
 
 
 def test_billing_down_with_a_feature_never_seen_refuses(billing: Billing, provider: Provider) -> None:
@@ -1311,3 +1400,25 @@ async def test_concurrent_tasks_keep_their_own_binding(billing: Billing, provide
     await asyncio.gather(*(one(f"cus_{i}") for i in range(5)))
     await client.close()
     assert sorted(h["customer_id"] for h in billing.to("/holds")) == [f"cus_{i}" for i in range(5)]
+
+
+async def test_async_billing_down_writes_each_line_record_only(billing: Billing, provider: Provider) -> None:
+    client = billing.async_client()
+    claude = anthropic.AsyncAnthropic(api_key="k", http_client=provider.async_http(), max_retries=0)
+    provider.answers = [lambda r: httpx2.Response(200, json=anthropic_message()) for _ in range(2)]
+    binding = client.ai.from_token(principal()).bind(preset="ai_credits_starter", transaction_id="late_a")
+    async with binding:
+        await claude.messages.create(model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+        billing.holds = [lambda b: error(503, "entitlement_unavailable")]
+        await claude.messages.create(model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+    await client.close()
+    assert [h["transaction_id"] for h in billing.to("/holds")] == ["late_a", "late_a.2"]
+    assert len(billing.to("/settle")) == 1
+    assert [
+        (b["transaction_id"], b["feature"], b["quantity"], b["record_only"], b["properties"].get("call"))
+        for b in billing.to("/v1/entitlements/consume")
+    ] == [
+        ("late_a.2:1", "llm_input_tokens", "12", True, True),
+        ("late_a.2:4", "llm_output_tokens", "5", True, None),
+    ]
+    assert billing.settle_errors == []

@@ -152,7 +152,7 @@ class _BoundBase:
     def _late(
         self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]
     ) -> tuple[CreateHoldRequest, list[SettleLineInput]]:
-        """The hold the call would have made, and the settle of its usage, for the late write."""
+        """The hold the call would have made, and the settle of its usage: the late write records each line."""
         hold = cast("CreateHoldRequest", engine.hold_body(attempt.transaction_id, held, self.options, self.payer))
         return hold, cast("list[SettleLineInput]", lines)
 

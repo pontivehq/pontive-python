@@ -21,9 +21,10 @@ the hold id, until billing answers or the hold expires.
   after authorization allowed applies the feature's ``on_unavailable``, the
   last value billing answered for the Customer and feature in this process. A
   feature never seen is refused. When it allows, the call proceeds with
-  ``entitlement_unavailable`` true on its decision, and its consume is sent in
-  the background with the same transaction id once billing answers; a hold's
-  settle holds, then settles.
+  ``entitlement_unavailable`` true on its decision, and its usage is recorded
+  in the background once billing answers, by billing's record-only consume:
+  under the same transaction id in consume mode, and in hold mode one per
+  settled line under ``{transaction_id}:{n}``, the ids a settle gives them.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
@@ -410,7 +412,7 @@ def _settle_lines(lines: Sequence[SettleLine]) -> list[SettleLineInput]:
 
 
 class _NotPaid(Exception):
-    """A consume or a hold sent once billing answered, refused: the call ran unpaid."""
+    """A late write billing refused once it answered: the call ran unpaid."""
 
     def __init__(self, answer: Mapping[str, Any]) -> None:
         reason = answer.get("reason")
@@ -422,9 +424,10 @@ class _NotPaid(Exception):
 
 def _consume_later(call: _Call) -> ConsumeEntitlementRequest:
     """
-    The consume a call billing did not answer sends once it does: the same
+    The usage a call billing did not answer records once it does: the same
     feature, quantity and transaction id, naming the payer as the decision
-    did, with the token's attribution, so it dedupes against one that landed.
+    did, with the token's attribution, so it dedupes against a consume that
+    landed. The late write sends it record-only.
     """
     return _consume_body(
         payer_fields(call.principal, call.customer_id),
@@ -438,7 +441,11 @@ def _consume_later(call: _Call) -> ConsumeEntitlementRequest:
 
 
 def _hold_later(call: _Call) -> CreateHoldRequest:
-    """The hold a call billing did not answer makes at its settle: the decision's lines, TTL and margin."""
+    """
+    The hold a call billing did not answer would have made: who pays, who
+    used, and the decision's lines, which its settle's lines are recorded
+    against.
+    """
     body = cast(
         "CreateHoldRequest",
         {
@@ -453,14 +460,6 @@ def _hold_later(call: _Call) -> CreateHoldRequest:
         body["estimate_margin"] = call.body["estimate_margin"]
     _attribute(body, token_attribution(call.principal))
     return body
-
-
-def _held_id(answer: Mapping[str, Any]) -> str:
-    hold = answer.get("hold")
-    hold_id = hold.get("hold_id") if isinstance(hold, dict) else None
-    if answer.get("allowed") is not True or not isinstance(hold_id, str) or not hold_id:
-        raise _NotPaid(answer)
-    return hold_id
 
 
 # --- off the response path --------------------------------------------------------
@@ -755,23 +754,91 @@ def _options(request_options: RequestOptions | None) -> RequestOptions:
 # usage is sent here, in the background, once billing answers. ``require_and_consume``,
 # ``require_and_hold`` and ``pontive.ai`` all write through these four functions.
 #
-# Interim, as WP13 to WP15 built it: a consume by subject in consume mode; in hold mode and
-# for pontive.ai a hold of the usage, then its settle, all with the call's transaction id.
-# Billing can still refuse that write, which on_settle_error receives: the usage is then
-# not recorded.
+# Each write is billing's record-only consume, ``POST /v1/entitlements/consume`` with
+# ``record_only`` true (39, Check, list, consume, Record-only; billing-svc P162): it records
+# the usage event without deciding, so allowance, balance, budget and actor limits never
+# refuse it, and it is idempotent on its transaction id. Its ids are those a write that
+# landed recorded, so the usage is never counted twice:
 #
-# SWITCH, once billing-svc and management-api ship the record-only consume, which records
-# without deciding and is idempotent on transaction_id: each function becomes one record-only
-# consume per line, under ``{transaction_id}:{n}`` as a settle writes them (in consume mode,
-# confirm first that the id dedupes against a consume that landed, whose event id is the
-# transaction id itself). Nothing outside this section changes.
+# - Consume mode: one record-only consume under the plain transaction id, the id of the
+#   event a consume that landed recorded. Billing answers that event, replayed.
+# - Hold mode and pontive.ai: one record-only consume per settled line, under
+#   ``{transaction_id}:{n}``, n the place from 1 of the held line it settles, as billing's
+#   settle and expiry number a line's event: each settle line takes the first held line of
+#   its feature not yet taken. A hold that landed with its answer lost, settled or expired
+#   later, records nothing again for such a line and answers the event recorded here
+#   (billing-svc 78ebb19d, ``holds_settle.go`` and the settle statement). Each event carries
+#   the held line's event type, and its properties with the settle line's set over them, the
+#   call marker included, as a settle records them. A line of zero records nothing, as in a
+#   settle; a held line the settle leaves out is not written, and a hold that landed records
+#   it at its held quantity when it expires.
+#
+# A retry sends every line again; a line recorded already is answered replayed. Billing
+# refuses a record-only consume only on validation and while billing is off, which
+# on_settle_error receives. The client's key needs ``sys:meter:ingest``, in the decision role.
+
+
+class _LinesInvalid(Exception):
+    """A settle naming a feature its hold has not, or more lines of one than it holds."""
+
+    #: As billing's settle refuses it.
+    code = "hold_lines_invalid"
+
+
+def _is_zero(quantity: object) -> bool:
+    try:
+        return isinstance(quantity, str) and Decimal(quantity) == 0
+    except InvalidOperation:
+        return False  # billing refuses it, with its own reason
+
+
+#: Who used, as a hold names it: a line's record-only consume names it alike.
+_ATTRIBUTION = ("actor", "on_behalf_of", "third_party_client_id", "via")
+
+
+def _recorded_lines(hold: CreateHoldRequest, lines: list[SettleLineInput]) -> list[ConsumeEntitlementRequest]:
+    """The record-only consumes of a hold's settle: one per line above zero, under its held line's id."""
+    sent = cast("Mapping[str, Any]", hold)
+    tid = sent["transaction_id"]
+    held: list[Mapping[str, Any]] = list(sent.get("lines") or [])
+    who = {k: sent[k] for k in ("customer_id", "subject", *_ATTRIBUTION) if k in sent}
+    taken = [False] * len(held)
+    out: list[ConsumeEntitlementRequest] = []
+    for line in lines:
+        feature = line["feature"]
+        n = next((i for i, h in enumerate(held) if not taken[i] and h.get("feature") == feature), None)
+        if n is None:
+            raise _LinesInvalid(f"the hold of transaction {tid} holds no line of feature {feature} to record")
+        taken[n] = True
+        quantity = line.get("quantity")
+        if _is_zero(quantity):
+            continue
+        body: dict[str, Any] = {**who, "feature": feature, "transaction_id": f"{tid}:{n + 1}", "record_only": True}
+        if quantity is not None:
+            body["quantity"] = quantity
+        if held[n].get("event_type"):
+            body["event_type"] = held[n]["event_type"]
+        properties = {**(held[n].get("properties") or {}), **(line.get("properties") or {})}
+        if properties:
+            body["properties"] = properties
+        out.append(cast("ConsumeEntitlementRequest", body))
+    return out
+
+
+def _recorded(body: ConsumeEntitlementRequest, answer: object, learn: Callable[[object], None]) -> None:
+    """A record-only consume's answer: its feature's ``on_unavailable`` learned, and a refusal raised."""
+    found = cast("Mapping[str, Any]", answer) if isinstance(answer, dict) else {}
+    value = found.get("on_unavailable")
+    learn({"on_unavailable": {body["feature"]: value}} if isinstance(value, str) else found)
+    if found.get("allowed") is not True:
+        raise _NotPaid(found)
 
 
 def late_consume(
     entitlements: BillingEntitlements, body: ConsumeEntitlementRequest, learn: Callable[[object], None]
 ) -> None:
-    """Consume mode's usage, once billing answers."""
-    answer = entitlements.consume(body, request_options=_NO_RETRIES)
+    """Consume mode's usage, once billing answers: one record-only consume under the call's transaction id."""
+    answer = entitlements.consume({**body, "record_only": True}, request_options=_NO_RETRIES)
     learn(answer)
     if answer.get("allowed") is not True:
         raise _NotPaid(cast("Mapping[str, Any]", answer))
@@ -781,7 +848,7 @@ async def late_consume_async(
     entitlements: AsyncBillingEntitlements, body: ConsumeEntitlementRequest, learn: Callable[[object], None]
 ) -> None:
     """:func:`late_consume` for asyncio."""
-    answer = await entitlements.consume(body, request_options=_NO_RETRIES)
+    answer = await entitlements.consume({**body, "record_only": True}, request_options=_NO_RETRIES)
     learn(answer)
     if answer.get("allowed") is not True:
         raise _NotPaid(cast("Mapping[str, Any]", answer))
@@ -793,11 +860,13 @@ def late_hold(
     lines: list[SettleLineInput],
     learn: Callable[[object], None],
 ) -> None:
-    """Hold mode's usage, and a metered LLM call's, once billing answers: ``lines`` held, then settled."""
-    answer = entitlements.holds.create(hold, request_options=_NO_RETRIES)
-    learn(answer)
-    body: SettleHoldRequest = {"lines": lines}
-    entitlements.holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+    """
+    Hold mode's usage, and a metered LLM call's, once billing answers: ``hold``
+    is the hold the call would have made, and ``lines`` its settle, each line
+    recorded by a record-only consume under ``{transaction_id}:{n}``.
+    """
+    for body in _recorded_lines(hold, lines):
+        _recorded(body, entitlements.consume(body, request_options=_NO_RETRIES), learn)
 
 
 async def late_hold_async(
@@ -807,10 +876,8 @@ async def late_hold_async(
     learn: Callable[[object], None],
 ) -> None:
     """:func:`late_hold` for asyncio."""
-    answer = await entitlements.holds.create(hold, request_options=_NO_RETRIES)
-    learn(answer)
-    body: SettleHoldRequest = {"lines": lines}
-    await entitlements.holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+    for body in _recorded_lines(hold, lines):
+        _recorded(body, await entitlements.consume(body, request_options=_NO_RETRIES), learn)
 
 
 # --- end of the record-only consume switch --------------------------------------------------
@@ -880,8 +947,9 @@ class Decisions(_GeneratedDecisions):
         Billing not answering after authorization allowed proceeds only when
         the feature's last ``on_unavailable`` here was ``allow``: the
         decision then has ``entitlement`` None and ``entitlement_unavailable``
-        true, and the consume is sent in the background with the same
-        transaction id once billing answers. Otherwise it raises
+        true, and its usage is recorded in the background once billing
+        answers, by a record-only consume with the same transaction id, which
+        a consume that landed answers. Otherwise it raises
         :class:`~pontive.management.EntitlementUnavailableError`. Any other
         refusal of the route, ``customer_unresolved`` among them, raises the
         API's error as it is.
@@ -948,8 +1016,10 @@ class Decisions(_GeneratedDecisions):
         first attempt's hold held.
 
         When billing did not answer and every line's feature was last
-        ``allow``, the handle has no ``hold_id``: its settle holds the lines
-        once billing answers, then settles them, and its release sends nothing.
+        ``allow``, the handle has no ``hold_id``: its settle records each line
+        once billing answers, by a record-only consume under
+        ``{transaction_id}:{n}``, the id a settle of the n-th held line gives
+        its event, and its release sends nothing.
         """
         call = _call(
             principal,

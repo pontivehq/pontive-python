@@ -54,9 +54,10 @@ A retry of a failed attempt, told by its method, URL and body, is a new
 attempt with a new hold under the call's transaction id once the failed
 attempt's release has landed, and ``{id}-r{n}`` while it is on its way.
 Billing not answering applies each feature's last ``on_unavailable``: when
-all allow, the call goes ahead and its usage is written once billing
-answers; otherwise the hold whose answer was lost is released by its
-transaction id.
+all allow, the call goes ahead and its usage is recorded once billing
+answers, by billing's record-only consume, one per settle line under
+``{transaction_id}:{n}``; otherwise the hold whose answer was lost is
+released by its transaction id.
 """
 
 from __future__ import annotations
