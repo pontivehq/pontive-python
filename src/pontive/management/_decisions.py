@@ -1509,6 +1509,10 @@ class _HoldBase:
         """Whether :meth:`settle` or :meth:`release` was called."""
         return self._closed is not None
 
+    def _held(self) -> list[SettleLine]:
+        """The hold's lines as settle lines: the worst case, for a call that ran and reported no usage."""
+        return [{"feature": line["feature"], "quantity": line["quantity"]} for line in self._call.lines]
+
     def _left_open(self, failed: bool) -> bool:
         """At the end of a ``with`` block: True to release, when the block raised before settling."""
         if self._closed is not None:

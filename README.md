@@ -561,7 +561,10 @@ none (stateless HTTP, stdio) maps `transaction_id` per tool. The tool's
 arguments are the approved details. An approval asks the client to open the
 approval page, as `require_tool` does; a refusal is the tool's error, naming
 the reason: `The tool "pay_invoice" was not run: limit reached for this agent
-(496 of 500 ai_credits).`
+(496 of 500 ai_credits).` A held tool settles what it reports with
+`report_usage`; one that reports nothing is settled at its held lines, the
+worst case, when it returns, and one that raises or returns an error result
+releases its hold.
 
 ```python
 from pontive.mcp import ToolDecision, ToolDecisions, report_usage

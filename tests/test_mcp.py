@@ -9,6 +9,7 @@ import pytest
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import CallToolResult, TextContent
 
 from pontive import Principal, ResourceServer
 from pontive.mcp import (
@@ -350,6 +351,90 @@ class TestToolDecisions:
         ]
         assert len(api.to("/v1/entitlements/holds/hold_2/release")) == 1
         assert api.to("/v1/entitlements/holds/hold_1/release") == []
+
+    async def test_a_held_tool_that_reports_nothing_is_settled_at_its_held_lines(
+        self, issuer: MockIssuer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from tests.test_decisions import FakeAuthz, held, reply
+
+        api = FakeAuthz()
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        tools = paid_tools(api)
+
+        @tools
+        async def summarize(ctx: Context) -> str:
+            return "summary"
+
+        @tools.tool("summarize")
+        def summarize_sync(ctx: Context) -> str:
+            return "summary"
+
+        call = PaidCall(issuer)
+        with caplog.at_level("WARNING", logger="pontive"):
+            assert await call(summarize) == "summary"
+            assert await call(summarize_sync) == "summary"
+        await tools.decisions.flush()
+        # Charged when the tool returns, as pontkit and pontive-go do, not left to expire at its held
+        # amounts while they block the balance.
+        held_lines = {"lines": [{"feature": "llm_output_tokens", "quantity": "4000"}]}
+        assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [held_lines]
+        assert api.bodies("/v1/entitlements/holds/hold_2/settle") == [held_lines]
+        assert api.to("/v1/entitlements/holds/hold_1/release") == []
+        assert api.to("/v1/entitlements/holds/hold_2/release") == []
+        assert [r.getMessage() for r in caplog.records if "reported no usage" in r.getMessage()] == [
+            "[pontive] the tool 'summarize' reported no usage; the hold of transaction s81:17 is settled at its"
+            " held lines",
+        ] * 2
+
+    async def test_a_held_tool_that_raises_or_returns_an_error_is_released(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz, held, reply
+
+        api = FakeAuthz()
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        tools = paid_tools(api)
+        failed = CallToolResult(content=[TextContent(type="text", text="the model failed")], is_error=True)
+        failed_v1 = SimpleNamespace(isError=True)  # an mcp 1 result: isError, where mcp 2 has is_error
+
+        @tools
+        async def summarize(ctx: Context) -> CallToolResult:
+            report_usage([{"feature": "llm_output_tokens", "quantity": 412}])
+            return failed
+
+        @tools.tool("summarize")
+        def summarize_sync(fail: bool, ctx: Context) -> Any:
+            report_usage([{"feature": "llm_output_tokens", "quantity": 412}])
+            if fail:
+                raise RuntimeError("the model failed")
+            return failed_v1
+
+        call = PaidCall(issuer)
+        assert await call(summarize) is failed
+        with pytest.raises(RuntimeError):
+            await call(summarize_sync, fail=True)
+        assert await call(summarize_sync, fail=False) is failed_v1
+        await tools.decisions.flush()
+        # What was reported is not settled: the call failed, and its hold is released.
+        for hold in ("hold_1", "hold_2", "hold_3"):
+            assert len(api.to(f"/v1/entitlements/holds/{hold}/release")) == 1
+            assert api.to(f"/v1/entitlements/holds/{hold}/settle") == []
+
+    async def test_a_sync_held_tool_settles_what_it_reports(self, issuer: MockIssuer) -> None:
+        from tests.test_decisions import FakeAuthz, held, reply
+
+        api = FakeAuthz()
+        api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
+        tools = paid_tools(api)
+
+        @tools
+        def summarize(ctx: Context) -> str:
+            report_usage([{"feature": "llm_output_tokens", "quantity": 412}])
+            return "summary"
+
+        assert await PaidCall(issuer)(summarize) == "summary"
+        await tools.decisions.flush()
+        assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [
+            {"lines": [{"feature": "llm_output_tokens", "quantity": "412"}]}
+        ]
 
     async def test_without_a_session_id_a_transaction_id_is_mapped(self, issuer: MockIssuer) -> None:
         from tests.test_decisions import FakeAuthz

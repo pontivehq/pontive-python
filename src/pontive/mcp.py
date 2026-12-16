@@ -51,6 +51,11 @@ caller do it, and is it paid for::
         report_usage([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])
         return answer.text
 
+A held tool that returns without :func:`report_usage` is settled at its
+held lines, the worst case, as soon as it returns, not left to expire at
+them while they block the balance; one that raises, or returns an error
+result, releases its hold.
+
 The transaction id is the MCP session id and the request id, stable across
 the transport's retries of one call. An approval asks the client to open the
 approval page, as :func:`require_tool` does; a refusal is the tool's error,
@@ -70,6 +75,7 @@ import contextvars
 import functools
 import importlib
 import inspect
+import logging
 import math
 import typing
 from collections.abc import Callable, Mapping, Sequence
@@ -112,6 +118,8 @@ __all__ = [
     "report_usage",
     "require_tool",
 ]
+
+_logger = logging.getLogger("pontive")
 
 F = TypeVar("F", bound=Callable[..., Any])
 T = TypeVar("T")
@@ -280,7 +288,8 @@ class ToolDecision:
     How one paid tool is decided: the permission on a resource, and what the
     call pays. ``feature`` (and ``quantity``, default 1) consumes before the
     tool runs; ``lines`` holds the worst case instead, and the tool's
-    :func:`report_usage` settles it after. Any field but ``permission`` and
+    :func:`report_usage` settles it after, or the held lines are settled when
+    it reports none. Any field but ``permission`` and
     ``feature`` may be a function of the tool's arguments.
     """
 
@@ -321,8 +330,8 @@ def report_usage(lines: Sequence[SettleLine]) -> None:
     """
     Inside a held tool of :class:`ToolDecisions`: the call's actual usage,
     which settles its hold once the tool returns. A tool that returns without
-    reporting leaves the hold to expire at its held amounts; one that fails
-    releases it.
+    reporting settles the hold at its held lines, the worst case, with a
+    warning; one that raises, or returns an error result, releases it.
     """
     reported = _REPORTED.get()
     if reported is None:
@@ -345,6 +354,11 @@ def _context_parameter(fn: Callable[..., Any]) -> str | None:
             if isinstance(cls, type) and cls.__name__ == "Context" and cls.__module__.startswith("mcp."):
                 return name
     return None
+
+
+def _is_error(result: object) -> bool:
+    """A tool's error result: ``CallToolResult.is_error`` in mcp 2, ``isError`` in mcp 1."""
+    return getattr(result, "is_error", None) is True or getattr(result, "isError", None) is True
 
 
 def _session_id(ctx: Any) -> str | None:
@@ -452,7 +466,8 @@ class ToolDecisions:
     The per-tool map of paid tools (pontive-spec 56 §6.2), as a decorator for
     a tool function, under ``@server.tool()``. Each call is decided before
     the tool runs: a consume, or a hold the tool's :func:`report_usage`
-    settles and a tool error releases. The tool takes the MCP ``Context``.
+    settles, at its held lines when it reports none, and a tool error
+    releases. The tool takes the MCP ``Context``.
     """
 
     def __init__(self, decisions: AsyncDecisions, tools: Mapping[str, ToolDecision]) -> None:
@@ -496,12 +511,19 @@ class ToolDecisions:
                 finally:
                     _REPORTED.reset(reset)
                 if hold is not None and not hold.closed:
-                    if getattr(result, "isError", False) is True:
+                    if _is_error(result):
                         await hold.release()
                     elif reported.lines is not None:
                         await hold.settle(reported.lines)
                     else:
-                        hold._left_open(False)
+                        # Charged now at the worst case, rather than at expiry while the hold blocks the balance.
+                        _logger.warning(
+                            "[pontive] the tool %r reported no usage; the hold of transaction %s is settled at its"
+                            " held lines",
+                            name,
+                            hold.transaction_id,
+                        )
+                        await hold.settle(hold._held())
                 return result
 
             return typing.cast("F", tool)
