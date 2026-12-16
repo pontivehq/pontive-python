@@ -11,7 +11,9 @@ user and the agent. Checking by ``principal.sub`` would answer for the user
 alone, wider than the agent may act; this client never does that.
 
 **Scopes.** Pontive does not interpret scopes in a check. Pass ``scopes`` and
-the answer is allowed only when the token was granted every one of them.
+the answer is allowed only when the token was granted every one of them. They
+are tested first, against the verified token, so a call without them asks
+nothing, and never makes or spends an approval (pontive-spec 56 D7).
 
 **Approvals** (pontive-spec 51). An allowed action an approval rule gates for
 the caller answers "approval required": :meth:`AuthorizationClient.check`
@@ -276,6 +278,9 @@ class AuthorizationClient:
         token: str,
         context: Mapping[str, Any] | None = None,
     ) -> Flow[bool]:
+        if not _has_scopes(principal.scopes, scopes):
+            # The scope conjunct first: without the scopes nothing is allowed, approved or not.
+            return False
         body: dict[str, Any] = {
             "subject": _subject(principal, by_token=approval is not None),
             **_evaluation(CheckItem(permission, resource)),
@@ -292,6 +297,8 @@ class AuthorizationClient:
     def _check_batch_flow(
         self, principal: Principal, items: Sequence[CheckItem], scopes: Sequence[str] | None, token: str
     ) -> Flow[list[CheckDecision]]:
+        if not _has_scopes(principal.scopes, scopes):
+            return [CheckDecision(False) for _ in items]
         out: list[CheckDecision] = []
         for i in range(0, len(items), MAX_BATCH_ITEMS):
             chunk = items[i : i + MAX_BATCH_ITEMS]

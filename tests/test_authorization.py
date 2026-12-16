@@ -14,6 +14,7 @@ from pontive import (
     ApprovalUnavailableError,
     AuthorizationClient,
     AuthorizationError,
+    CheckDecision,
     CheckItem,
     ClientCredentials,
     ListingTooLargeError,
@@ -348,6 +349,16 @@ class TestApprovals:
 
     def test_without_the_scopes_there_is_nothing_to_approve(self) -> None:
         assert not client(Authz(needs_approval)).check(principal(), "p", ResourceRef("doc", "d"), scopes=["docs:write"])
+
+    async def test_scopes_are_tested_before_anything_is_asked(self) -> None:
+        # pontive-spec 56 D7: an action check without the scopes never makes or spends an approval.
+        authz = Authz(needs_approval)
+        c = client(authz)
+        doc = ResourceRef("doc", "d")
+        assert not c.check(principal(), "p", doc, scopes=["docs:write"], approval=ApprovalContext())
+        assert not await c.acheck(DELEGATED, "p", doc, scopes=["docs:write"], approval=ApprovalContext())
+        assert c.check_batch(principal(), [CheckItem("p", doc)], scopes=["docs:write"]) == [CheckDecision(False)]
+        assert authz.calls == []
 
     def test_api_scope_check(self) -> None:
         authz = Authz(allow)
