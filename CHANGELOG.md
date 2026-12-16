@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.1](https://github.com/pontivehq/pontive-python/compare/v0.21.0...v0.21.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **fastapi:** a held route that reports no usage is settled at its held lines, or released when it failed ([e9e01fd](https://github.com/pontivehq/pontive-python/commit/e9e01fd65067bf70825a986a327caeb0ebf4ba72))
+* **mcp:** a held tool that reports no usage is settled at its held lines when it returns ([dee7830](https://github.com/pontivehq/pontive-python/commit/dee78307cfc80fcad722010932f95fdafceec4c2))
+
 ## [0.21.0](https://github.com/pontivehq/pontive-python/compare/v0.20.0...v0.21.0) (2026-12-16)
 
 
