@@ -11,6 +11,7 @@ import gzip
 import json
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
@@ -1181,6 +1182,10 @@ def test_a_late_write_billing_answers_late_is_retried_line_by_line(billing: Bill
     billing.consume = consume
     with starter(client, transaction_id="late_2"):
         ask(claude)
+    deadline = time.monotonic() + 5
+    while len(billing.to("/v1/entitlements/consume")) < 4:  # the retry, on a worker thread
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
     client.close()
     # A retry sends every line again: the line recorded already is answered replayed, never twice.
     assert [b["transaction_id"] for b in billing.to("/v1/entitlements/consume")] == [
