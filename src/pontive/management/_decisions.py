@@ -748,6 +748,74 @@ def _options(request_options: RequestOptions | None) -> RequestOptions:
     return {**_NO_RETRIES, **(request_options or {})}
 
 
+# --- the late write: RECORD-ONLY CONSUME SWITCH ------------------------------------------
+#
+# The one place a paid call's usage is written after a billing outage (56 §5.8, the plan's
+# U2): the call went ahead on ``on_unavailable``, so nothing was consumed or held, and its
+# usage is sent here, in the background, once billing answers. ``require_and_consume``,
+# ``require_and_hold`` and ``pontive.ai`` all write through these four functions.
+#
+# Interim, as WP13 to WP15 built it: a consume by subject in consume mode; in hold mode and
+# for pontive.ai a hold of the usage, then its settle, all with the call's transaction id.
+# Billing can still refuse that write, which on_settle_error receives: the usage is then
+# not recorded.
+#
+# SWITCH, once billing-svc and management-api ship the record-only consume, which records
+# without deciding and is idempotent on transaction_id: each function becomes one record-only
+# consume per line, under ``{transaction_id}:{n}`` as a settle writes them (in consume mode,
+# confirm first that the id dedupes against a consume that landed, whose event id is the
+# transaction id itself). Nothing outside this section changes.
+
+
+def late_consume(
+    entitlements: BillingEntitlements, body: ConsumeEntitlementRequest, learn: Callable[[object], None]
+) -> None:
+    """Consume mode's usage, once billing answers."""
+    answer = entitlements.consume(body, request_options=_NO_RETRIES)
+    learn(answer)
+    if answer.get("allowed") is not True:
+        raise _NotPaid(cast("Mapping[str, Any]", answer))
+
+
+async def late_consume_async(
+    entitlements: AsyncBillingEntitlements, body: ConsumeEntitlementRequest, learn: Callable[[object], None]
+) -> None:
+    """:func:`late_consume` for asyncio."""
+    answer = await entitlements.consume(body, request_options=_NO_RETRIES)
+    learn(answer)
+    if answer.get("allowed") is not True:
+        raise _NotPaid(cast("Mapping[str, Any]", answer))
+
+
+def late_hold(
+    entitlements: BillingEntitlements,
+    hold: CreateHoldRequest,
+    lines: list[SettleLineInput],
+    learn: Callable[[object], None],
+) -> None:
+    """Hold mode's usage, and a metered LLM call's, once billing answers: ``lines`` held, then settled."""
+    answer = entitlements.holds.create(hold, request_options=_NO_RETRIES)
+    learn(answer)
+    body: SettleHoldRequest = {"lines": lines}
+    entitlements.holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+
+
+async def late_hold_async(
+    entitlements: AsyncBillingEntitlements,
+    hold: CreateHoldRequest,
+    lines: list[SettleLineInput],
+    learn: Callable[[object], None],
+) -> None:
+    """:func:`late_hold` for asyncio."""
+    answer = await entitlements.holds.create(hold, request_options=_NO_RETRIES)
+    learn(answer)
+    body: SettleHoldRequest = {"lines": lines}
+    await entitlements.holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+
+
+# --- end of the record-only consume switch --------------------------------------------------
+
+
 class Decisions(_GeneratedDecisions):
     """
     ``client.decisions``: a paid call's authorization and its entitlement
@@ -972,21 +1040,22 @@ class Decisions(_GeneratedDecisions):
         """The consume of a call billing did not answer, sent once it does."""
 
         def run() -> None:
-            answer = self._entitlements.consume(_consume_later(call), request_options=_NO_RETRIES)
-            _learn(self._on_unavailable, call, answer)
-            if answer.get("allowed") is not True:
-                raise _NotPaid(cast("Mapping[str, Any]", answer))
+            late_consume(
+                self._entitlements, _consume_later(call), lambda answer: _learn(self._on_unavailable, call, answer)
+            )
 
         self._submit(f"consume:{call.transaction_id}", run, "consume", None, call, None, None)
 
     def _send_hold(self, call: _Call, lines: list[SettleLineInput]) -> None:
         """The settle of a hold billing did not make: it holds the decision's lines, then settles them."""
-        body: SettleHoldRequest = {"lines": lines}
 
         def run() -> None:
-            answer = self._holds.create(_hold_later(call), request_options=_NO_RETRIES)
-            _learn(self._on_unavailable, call, answer)
-            self._holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+            late_hold(
+                self._entitlements,
+                _hold_later(call),
+                lines,
+                lambda answer: _learn(self._on_unavailable, call, answer),
+            )
 
         self._submit(f"hold:{call.transaction_id}", run, "settle", None, call, cast("list[Any]", lines), None)
 
@@ -1190,20 +1259,20 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
 
     def _send_consume(self, call: _Call) -> None:
         async def run() -> None:
-            answer = await self._entitlements.consume(_consume_later(call), request_options=_NO_RETRIES)
-            _learn(self._on_unavailable, call, answer)
-            if answer.get("allowed") is not True:
-                raise _NotPaid(cast("Mapping[str, Any]", answer))
+            await late_consume_async(
+                self._entitlements, _consume_later(call), lambda answer: _learn(self._on_unavailable, call, answer)
+            )
 
         self._submit(f"consume:{call.transaction_id}", run, "consume", None, call, None, None)
 
     def _send_hold(self, call: _Call, lines: list[SettleLineInput]) -> None:
-        body: SettleHoldRequest = {"lines": lines}
-
         async def run() -> None:
-            answer = await self._holds.create(_hold_later(call), request_options=_NO_RETRIES)
-            _learn(self._on_unavailable, call, answer)
-            await self._holds.settle(_held_id(cast("Mapping[str, Any]", answer)), body, request_options=_NO_RETRIES)
+            await late_hold_async(
+                self._entitlements,
+                _hold_later(call),
+                lines,
+                lambda answer: _learn(self._on_unavailable, call, answer),
+            )
 
         self._submit(f"hold:{call.transaction_id}", run, "settle", None, call, cast("list[Any]", lines), None)
 
