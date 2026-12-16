@@ -639,7 +639,9 @@ keep their own.
   with a non-zero quantity, or released on a non-2xx answer or a network
   failure, in the background. A stream cut short settles its last usage, or
   the input as held plus one output token per content delta; what it never
-  reported is marked `estimated`.
+  reported is marked `estimated`. One line of the hold and one of the
+  settle carry `call: true`, which the template's `llm_calls` meter counts,
+  so a call that recorded no tokens is not a call.
 - **Retries.** A retry of a failed attempt, told by its method, URL and
   body, holds again under the call's transaction id once the failed
   attempt's release has landed, and under `{id}-r{n}` while it is on its
@@ -660,7 +662,8 @@ the AI starter template's four token features, and `feature` merges over it:
 `bind(preset="ai_credits_starter", feature={"requests": "ai_requests"})` adds
 the template's request count. With the `key_prefix` the template was rendered
 with, the preset's features and the `llm_call` event type are
-`{key_prefix}_{key}`. `client.ai.for_customer("cus_…", actor=...)` bills a
+`{key_prefix}_{key}`, less one trailing underscore of the prefix, as billing
+renders them. `client.ai.for_customer("cus_…", actor=...)` bills a
 Customer by id. To keep a provider SDK's own client settings, wrap only its
 transport: `pontive.ai.transport()` (an `httpx2` one, which the current
 `anthropic` package requires; it wraps an `httpx` one too).

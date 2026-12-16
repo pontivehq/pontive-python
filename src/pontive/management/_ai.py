@@ -442,7 +442,8 @@ class Meter(_MeterBase):
             ``requests``, one per call. With ``preset``, merged over the preset's.
         :param preset: ``"ai_credits_starter"``: the AI starter template's four token features.
         :param key_prefix: The ``key_prefix`` the template was rendered with: the preset's features
-            and the lines' ``llm_call`` event type are ``{key_prefix}_{key}``, as billing renders them.
+            and the lines' ``llm_call`` event type are ``{key_prefix}_{key}``, less one trailing
+            underscore of the prefix, as billing renders them.
         :param transaction_id: Each call's transaction id, at most 120 printable ASCII characters.
             Default: ``llm_`` and a new UUID per call. A string is the first call's, and the n-th
             call's is ``{transaction_id}.{n}``; a function is given each call's

@@ -64,6 +64,10 @@ MAX_REMEMBERED = 256
 #: The event type of every line, after any ``key_prefix``: the AI starter template's (57 §7.1).
 EVENT_TYPE = "llm_call"
 
+#: The property that marks one usage event per call, which the template's ``llm_calls`` meter counts:
+#: a line of zero records no event, and input can be zero under caching, so no token line is always there.
+CALL = "call"
+
 
 class Features(TypedDict, total=False):
     """
@@ -103,9 +107,16 @@ PRESETS: dict[str, Features] = {
 }
 
 
+#: A catalog template's ``key_prefix``, as billing's parameter takes it.
+KEY_PREFIX = re.compile(r"[a-z][a-z0-9_]{0,15}")
+
+
 def join_key(prefix: str | None, name: str) -> str:
-    """A key under a catalog template's ``key_prefix``, as billing renders it: ``{prefix}_{name}``."""
-    return f"{prefix.rstrip('_')}_{name}" if prefix else name
+    """
+    A key under a catalog template's ``key_prefix``, as billing renders it:
+    the prefix less one trailing underscore, an underscore, and the key.
+    """
+    return f"{prefix.removesuffix('_')}_{name}" if prefix else name
 
 
 @dataclass(frozen=True)
@@ -136,6 +147,10 @@ def options(
     estimate_divisor: float,
     estimate_part_tokens: int,
 ) -> Options:
+    if key_prefix and (not isinstance(key_prefix, str) or KEY_PREFIX.fullmatch(key_prefix) is None):
+        raise ValueError(
+            "pontive: a key_prefix is a lowercase letter, then up to 15 lowercase letters, digits or underscores"
+        )
     features = Features()
     if preset is not None:
         if preset not in PRESETS:
@@ -273,7 +288,8 @@ def hold_lines(call: wire.Call, opts: Options, input_tokens: int, estimated: boo
     The hold's lines, one per token type with a feature: input at
     ``input_tokens``; cached input and cache writes at 1, marked
     ``estimated``, since billing settles only a line the hold has; output at
-    the most the call can take; requests at 1.
+    the most the call can take; requests at 1. The first carries the call
+    marker, :data:`CALL`.
     """
     properties: dict[str, PropertyValue] = {**opts.properties}
     properties.setdefault("provider", call.provider)  # a gateway's caller may name its own
@@ -297,6 +313,10 @@ def hold_lines(call: wire.Call, opts: Options, input_tokens: int, estimated: boo
         line["event_type"] = opts.event_type
         line["properties"] = dict(properties)
         lines.append(line)
+    if lines:
+        # The call marker the template's llm_calls meter counts: on line 1, always above
+        # zero, so a hold that expires records it once.
+        lines[0]["properties"][CALL] = True
     return lines
 
 
@@ -464,8 +484,8 @@ def settle_lines(
 ) -> list[dict[str, Any]]:
     """
     The settle's lines, in the hold's order: one per token type with a
-    feature whose quantity is above zero (57 §7.4). None of them, and the
-    hold is released.
+    feature whose quantity is above zero (57 §7.4), the first marked as the
+    call. None of them, and the hold is released.
 
     - The answer's final usage, as reported.
     - A stream cut short: its last usage, with no less output than the
@@ -516,7 +536,24 @@ def settle_lines(
         if role in estimated:
             properties["estimated"] = True
         lines.append({"feature": feature, "quantity": str(quantity[role]), "properties": properties})
+    _mark_call(lines, plan.lines)
     return lines
+
+
+def _mark_call(lines: list[dict[str, Any]], held: list[dict[str, Any]]) -> None:
+    """
+    The call marker on one line of the settle, so a call that recorded no
+    tokens is not a call: the first line, unless the settle has a line of the
+    first held line's feature. Billing gives each settle line the first held
+    line of its feature not yet taken and sets that held line's properties
+    under it, so such a line takes the marker the first held line holds;
+    marking it alone keeps one marked event per call.
+    """
+    if not lines:
+        return
+    first = held[0]["feature"] if held else None
+    target = next((line for line in lines if line["feature"] == first), lines[0])
+    target["properties"][CALL] = True
 
 
 # --- what cannot be counted ------------------------------------------------------------

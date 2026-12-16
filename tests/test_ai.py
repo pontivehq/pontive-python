@@ -423,13 +423,13 @@ def test_a_call_is_held_then_settled_from_its_usage(billing: Billing, provider: 
     assert hold["on_behalf_of"] == {"type": "user", "id": "user_alice"}
     assert hold["estimate_margin"] == "0.5"
     properties = {"provider": "anthropic", "model": MODEL}
-    # A line for every feature: billing settles only a line the hold has.
+    # A line for every feature: billing settles only a line the hold has. Line 1 marks the call.
     assert hold["lines"] == [
         {
             "feature": "llm_input_tokens",
             "quantity": "4",
             "event_type": "llm_call",
-            "properties": properties,
+            "properties": {**properties, "call": True},
             "estimated": True,
         },
         {
@@ -452,7 +452,7 @@ def test_a_call_is_held_then_settled_from_its_usage(billing: Billing, provider: 
     # Billing sets the held line's properties under the settle's.
     settled = {"model": MODEL, "request_id": "req_a"}
     assert settle["lines"] == [
-        {"feature": "llm_input_tokens", "quantity": "12", "properties": settled},
+        {"feature": "llm_input_tokens", "quantity": "12", "properties": {**settled, "call": True}},
         {"feature": "llm_cached_input_tokens", "quantity": "300", "properties": settled},
         {"feature": "llm_output_tokens", "quantity": "5", "properties": settled},
     ]
@@ -469,7 +469,8 @@ def test_one_feature_takes_every_token(billing: Billing, provider: Provider) -> 
     client.close()
     (hold,) = billing.to("/holds")
     assert [(line["feature"], line["quantity"]) for line in hold["lines"]] == [("ai_tokens", "4"), ("ai_tokens", "100")]
-    assert hold["lines"][0]["properties"] == {"team": "red", "provider": "anthropic", "model": MODEL}
+    assert hold["lines"][0]["properties"] == {"team": "red", "provider": "anthropic", "model": MODEL, "call": True}
+    assert "call" not in hold["lines"][1]["properties"]
     (settle,) = billing.to("/settle")
     # Cached input with no feature of its own is settled as input.
     assert [(line["feature"], line["quantity"]) for line in settle["lines"]] == [
@@ -502,15 +503,75 @@ def test_a_feature_merges_over_the_preset(billing: Billing, provider: Provider) 
     ]
 
 
-@pytest.mark.parametrize("prefix", ["acme", "acme_"])
+def test_a_settle_with_no_input_marks_the_call_on_its_next_line(billing: Billing, provider: Provider) -> None:
+    client = billing.sync_client()
+    provider.answer = lambda r: httpx2.Response(
+        200, json=anthropic_message(input_tokens=0, cache_read_input_tokens=300)
+    )
+    with starter(client):
+        ask(provider.claude())
+    client.close()
+    (settle,) = billing.to("/settle")
+    assert [(line["feature"], line["properties"].get("call")) for line in settle["lines"]] == [
+        ("llm_cached_input_tokens", True),
+        ("llm_output_tokens", None),
+    ]
+
+
+def test_the_call_is_marked_on_the_line_that_takes_the_held_marker(billing: Billing, provider: Provider) -> None:
+    client = billing.sync_client()
+    provider.answer = lambda r: httpx2.Response(
+        200, json=anthropic_message(input_tokens=0, cache_read_input_tokens=300)
+    )
+    with client.ai.for_customer("cus_1").bind(feature={"input": "t", "cached_input": "c", "output": "t"}):
+        ask(provider.claude())
+    client.close()
+    (hold,) = billing.to("/holds")
+    assert [(line["feature"], line["properties"].get("call")) for line in hold["lines"]] == [
+        ("t", True),
+        ("c", None),
+        ("t", None),
+    ]
+    # Billing gives the settle's "t" line the first held "t" line, whose marker it takes:
+    # the marker goes there alone, so the call is counted once.
+    (settle,) = billing.to("/settle")
+    assert [(line["feature"], line["properties"].get("call")) for line in settle["lines"]] == [
+        ("c", None),
+        ("t", True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "key"),
+    [
+        ("", "llm_call"),
+        (None, "llm_call"),
+        ("acme", "acme_llm_call"),
+        ("acme_", "acme_llm_call"),
+        ("acme__", "acme__llm_call"),
+    ],
+)
+def test_a_key_prefix_joins_as_billing_renders_it(prefix: str | None, key: str) -> None:
+    assert engine.join_key(prefix, "llm_call") == key
+
+
+@pytest.mark.parametrize("prefix", ["Acme", "1acme", "_acme", "acme-x", "a" * 17])
+def test_a_key_prefix_billing_would_refuse_is_refused(billing: Billing, prefix: str) -> None:
+    meter = billing.sync_client().ai.from_token(principal())
+    with pytest.raises(ValueError, match="key_prefix"):
+        meter.bind(preset="ai_credits_starter", key_prefix=prefix)
+
+
+@pytest.mark.parametrize("prefix", ["acme", "acme_", "acme__", "a" * 16])
 def test_a_preset_takes_the_template_key_prefix(billing: Billing, provider: Provider, prefix: str) -> None:
     client = billing.sync_client()
     with starter(client, key_prefix=prefix):
         ask(provider.claude())
     (hold,) = billing.to("/holds")
-    # As billing renders the template: {key_prefix}_{key}.
-    assert [line["feature"] for line in hold["lines"]] == [f"acme_{f}" for f in FEATURES]
-    assert {line["event_type"] for line in hold["lines"]} == {"acme_llm_call"}
+    # As billing renders the template: the prefix less one trailing underscore, then _{key}.
+    joined = prefix.removesuffix("_")
+    assert [line["feature"] for line in hold["lines"]] == [f"{joined}_{f}" for f in FEATURES]
+    assert {line["event_type"] for line in hold["lines"]} == {f"{joined}_llm_call"}
 
 
 def test_binding_options_are_checked(billing: Billing) -> None:
@@ -545,7 +606,7 @@ def test_an_anthropic_stream_settles_once_it_is_read(billing: Billing, provider:
         ("llm_cached_input_tokens", "200"),
         ("llm_output_tokens", "15"),
     ]
-    assert settle["lines"][0]["properties"] == {"model": MODEL, "request_id": "req_s"}
+    assert settle["lines"][0]["properties"] == {"model": MODEL, "request_id": "req_s", "call": True}
 
 
 def test_the_stream_is_handed_back_before_it_is_settled(billing: Billing, provider: Provider) -> None:
@@ -1052,12 +1113,13 @@ def test_billing_down_with_every_feature_allowed_goes_ahead_and_writes_late(
     client.close()
     late = [h for h in billing.to("/holds") if h["transaction_id"] == "late_1"]
     assert len(late) == 2
-    # The hold the call would have made, then the settle of its usage.
+    # The hold the call would have made, then the settle of its usage, each marking the call once.
     assert late[1] == late[0]
+    assert [line["properties"].get("call") for line in late[1]["lines"]] == [True, None, None, None]
     settles = billing.to("/settle")
-    assert [(line["feature"], line["quantity"]) for line in settles[-1]["lines"]] == [
-        ("llm_input_tokens", "12"),
-        ("llm_output_tokens", "5"),
+    assert [(line["feature"], line["quantity"], line["properties"].get("call")) for line in settles[-1]["lines"]] == [
+        ("llm_input_tokens", "12", True),
+        ("llm_output_tokens", "5", None),
     ]
 
 
