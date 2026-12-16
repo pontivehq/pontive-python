@@ -9,6 +9,8 @@ Pontive SDK for Python.
 - :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``), with
   ``client.decisions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56).
 - :class:`Platform` and :class:`AsyncPlatform`: the platform API client (``pontive.platform``).
+- ``pontive.ai``: metered LLM calls through the ``anthropic`` and ``openai`` SDKs, bound per request
+  with ``client.ai.from_token(principal).bind(…)`` (pontive-spec 57 §7.3).
 
 Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, ``pontive.mcp``.
 """
@@ -30,6 +32,7 @@ from .errors import (
     EntitlementRefusedError,
     InsufficientScopeError,
     ListingTooLargeError,
+    MeteredCallRefusedError,
     PontiveError,
     TokenEndpointError,
     TransactionIdRequiredError,
@@ -98,6 +101,7 @@ __all__ = [
     "ListingTooLargeError",
     "ManagementCredential",
     "MetadataFetch",
+    "MeteredCallRefusedError",
     "Organization",
     "Platform",
     "Pontive",
@@ -116,6 +120,7 @@ __all__ = [
     "TokenEndpointError",
     "TransactionIdRequiredError",
     "__version__",
+    "ai",
     "bearer_token",
     "canonical_json",
     "details_digest",
@@ -123,3 +128,6 @@ __all__ = [
     "management_audience",
     "switch_organization_path",
 ]
+
+# Last: pontive.ai is built on the management client, which is loaded above.
+from . import ai

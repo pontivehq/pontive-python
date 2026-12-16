@@ -52,6 +52,9 @@ dev = [
   "django>=4.2",
   "django-stubs>=5.1",
   "mcp>=1.20",
+  "anthropic>=2.21",
+  "openai>=3.70",
+  "httpx2>=2.12",
 ]
 
 [build-system]

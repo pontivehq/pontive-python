@@ -345,3 +345,62 @@ class EntitlementRefusedError(PontiveError):
             [("content-type", "application/json"), *self.headers().items()],
             json.dumps(self.body()).encode(),
         )
+
+
+#: Why a metered LLM call is refused besides billing's own reasons (pontive-spec 57 §7.3, §7.4).
+_METER_STATUS = {"entitlement_unavailable": 503, "hold_limit_reached": 429, "unbound": 500}
+
+
+class MeteredCallRefusedError(EntitlementRefusedError):
+    """
+    A metered LLM call refused before the provider was called
+    (``pontive.ai``, pontive-spec 57 §7.3, §7.4). Nothing reached the
+    provider and nothing is held. :attr:`reason` is:
+
+    - billing's: ``not_entitled``, ``allowance_exhausted``,
+      ``balance_exhausted``, ``access_restricted``, ``budget_reached`` or
+      ``actor_limit_reached``, with :attr:`limit` the limit that refused and
+      :attr:`feature` the line's feature;
+    - ``entitlement_unavailable``: billing did not answer, and the features'
+      last ``on_unavailable`` did not allow the call;
+    - ``hold_limit_reached``: the Customer holds as many open holds as billing allows;
+    - ``unbound``: a ``strict`` client's call made outside any binding.
+
+    :attr:`decision` is billing's answer to the hold, when it gave one, and
+    :attr:`warnings` its warnings. Raised through the provider's SDK, which
+    neither wraps nor retries it. :meth:`to_response` is the ``402`` an HTTP
+    API answers for billing's reasons, a ``503``, ``429`` or ``500`` for the others.
+    """
+
+    def __init__(
+        self, reason: str, decision: Mapping[str, Any] | None = None, *, retry_after: float | None = None
+    ) -> None:
+        #: Billing's answer to the hold, or ``{}`` when there was none.
+        self.decision: dict[str, Any] = _coarse(decision or {})
+        #: Why the call was refused.
+        self.reason: str = reason
+        limit = self.decision.get("limit")
+        #: The limit that refused, as billing read it; None when there was none.
+        self.limit: Mapping[str, Any] | None = limit if isinstance(limit, Mapping) else None
+        feature = self.decision.get("feature")
+        #: The feature of the hold's line that refused.
+        self.feature: str | None = feature if isinstance(feature, str) and feature else None
+        warnings = self.decision.get("warnings")
+        #: Billing's warnings on the hold, such as attribution it dropped.
+        self.warnings: list[Any] = list(warnings) if isinstance(warnings, list) else []
+        #: Seconds to wait before trying again, on ``hold_limit_reached``.
+        self.retry_after = retry_after
+        PontiveError.__init__(self, f"pontive: the LLM call is not paid for: {reason}")
+
+    def headers(self) -> dict[str, str]:
+        out = {"cache-control": "no-store"}
+        if self.retry_after is not None:
+            out["retry-after"] = str(max(int(-(-self.retry_after // 1)), 0))
+        return out
+
+    def to_response(self) -> AuthResponse:
+        return AuthResponse(
+            _METER_STATUS.get(self.reason, 402),
+            [("content-type", "application/json"), *self.headers().items()],
+            json.dumps(self.body()).encode(),
+        )

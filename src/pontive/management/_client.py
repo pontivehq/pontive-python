@@ -15,6 +15,7 @@ from .._management import ClientCredentials, ManagementCredential, ManagementTok
 from .._oidc import Oidc
 from .._util import trim_slash
 from ..errors import ConfigurationError
+from ._ai import AI, AsyncAI
 from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
 from ._decisions import AsyncDecisions, Decisions, SettleErrorHandler
 from ._generated.namespaces import AsyncNamespaces, Namespaces
@@ -157,6 +158,8 @@ class Pontive(Namespaces):
     entitlements: Entitlements
     #: A paid call's authorization and entitlement in one request.
     decisions: Decisions
+    #: Metered LLM calls through the provider's own SDK (``pontive.ai``).
+    ai: AI
 
     def __init__(
         self,
@@ -232,6 +235,9 @@ class Pontive(Namespaces):
             on_unavailable=on_unavailable,
             on_settle_error=on_settle_error,
         )
+        self.ai = AI(
+            self._core, entitlements=self.billing.entitlements, decisions=self.decisions, on_unavailable=on_unavailable
+        )
 
     def close(self) -> None:
         """
@@ -267,6 +273,8 @@ class AsyncPontive(AsyncNamespaces):
     entitlements: AsyncEntitlements
     #: As :attr:`Pontive.decisions`.
     decisions: AsyncDecisions
+    #: As :attr:`Pontive.ai`: its bindings meter ``AsyncAnthropic`` and ``AsyncOpenAI``.
+    ai: AsyncAI
 
     def __init__(
         self,
@@ -315,6 +323,9 @@ class AsyncPontive(AsyncNamespaces):
             entitlements=self.billing.entitlements,
             on_unavailable=on_unavailable,
             on_settle_error=on_settle_error,
+        )
+        self.ai = AsyncAI(
+            self._core, entitlements=self.billing.entitlements, decisions=self.decisions, on_unavailable=on_unavailable
         )
 
     async def close(self) -> None:
