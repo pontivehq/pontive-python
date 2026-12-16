@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.19.0](https://github.com/pontivehq/pontive-python/compare/v0.18.0...v0.19.0) (2026-12-16)
+
+
+### Features
+
+* an authorization check tests its scopes before it asks anything ([fa22c26](https://github.com/pontivehq/pontive-python/commit/fa22c2614b6032af8242af1e39301b81a65ed5ee))
+* client.decisions.require_and_consume and require_and_hold decide a paid call in one request ([8af6891](https://github.com/pontivehq/pontive-python/commit/8af68918938dbb02b8a1a180f5bf3b9b851af5a9))
+* FastAPI dependencies and an MCP per-tool map for paid calls ([b50aa2e](https://github.com/pontivehq/pontive-python/commit/b50aa2e860824cdaf5b701e80dc769f5c13d1c0c))
+* paid calls answer as the shared decision vectors say ([7fb7645](https://github.com/pontivehq/pontive-python/commit/7fb764508cab984d8a4427cd8d728587e47b64d3))
+
 ## [0.18.0](https://github.com/pontivehq/pontive-python/compare/v0.17.1...v0.18.0) (2026-12-16)
 
 
