@@ -61,77 +61,11 @@ KINDS: dict[str, type[Exception]] = {
 }
 
 
-_LATE_CONSUME = "billing does not answer, and the feature was last seen allow: allowed, and the consume is sent with the same transaction_id once billing answers"
-_LATE_HOLD = "billing does not answer in hold mode, and every line was last seen allow: allowed with no hold, and the settle holds and settles once billing answers"
-_DELEGATED = {
-    "subject": {"type": "organization", "id": "org_acme"},
-    "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"},
-    "on_behalf_of": {"type": "user", "id": "user_alice"},
-}
-
-
-def _recorded(event_id: str) -> dict[str, Any]:
-    """A record-only consume's answer: a consume's shape, value and limit null."""
-    return {
-        "status": 200,
-        "body": {
-            "object": "entitlement_consumption",
-            "allowed": True,
-            "reason": None,
-            "value": None,
-            "limit": None,
-            "event_id": event_id,
-            "replayed": False,
-            "warnings": [],
-            "explanation": None,
-            "customer_id": "cus_acme",
-            "on_unavailable": "allow",
-        },
-    }
-
-
-def _record_only(feature: str, transaction_id: str, quantity: str, **rest: Any) -> dict[str, Any]:
-    body = {**_DELEGATED, "feature": feature, "transaction_id": transaction_id, "quantity": quantity, **rest}
-    return {"method": "POST", "path": "/v1/entitlements/consume", "body": {**body, "record_only": True}}
-
-
-#: The late write after a billing outage as this SDK sends it, billing's record-only consume
-#: (pontive-spec 56 §5.8; billing-svc P162), in place of the two vectors' background, which
-#: still describe the interim consume and hold-then-settle that pontkit's a31e255b sends: in
-#: consume mode one under the plain transaction_id, and in hold mode one per settled line under
-#: {transaction_id}:{n}, the held line's place. The vectors' exchanges and outcomes stand.
-LATE_WRITES: dict[str, list[dict[str, Any]]] = {
-    _LATE_CONSUME: [
-        {
-            "request": _record_only(
-                "ai_credits", "mcp_s81Hq2:17", "12", event_type="tool_call", properties={"tool": "pay_invoice"}
-            ),
-            "response": _recorded("usage_01jf8x2k3m4n5p6q7r8s9t0v1w"),
-        }
-    ],
-    _LATE_HOLD: [
-        {
-            "request": _record_only("llm_input_tokens", "mcp_s81Hq2:18:1", "812"),
-            "response": _recorded("usage_01jf8x2k3m4n5p6q7r8s9t0v1e"),
-        },
-        {
-            "request": _record_only("llm_output_tokens", "mcp_s81Hq2:18:2", "301"),
-            "response": _recorded("usage_01jf8x2k3m4n5p6q7r8s9t0v1f"),
-        },
-    ],
-}
-
-
-def background_of(vector: dict[str, Any]) -> list[dict[str, Any]]:
-    background: list[dict[str, Any]] = LATE_WRITES.get(vector["name"], vector["background"])
-    return background
-
-
 class Script:
     """The authz host as a vector scripts it: each request answered in turn, its exchanges, then its background."""
 
     def __init__(self, vector: dict[str, Any]) -> None:
-        self.expected: list[dict[str, Any]] = [*vector["exchanges"], *background_of(vector)]
+        self.expected: list[dict[str, Any]] = [*vector["exchanges"], *vector["background"]]
         self.sent: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
@@ -280,18 +214,13 @@ def _isolated() -> Any:
     _decisions._live.clear()
 
 
-def test_the_late_writes_replaced_are_the_vectors() -> None:
-    names = {vector["name"] for vector in VECTORS}
-    assert set(LATE_WRITES) <= names
-
-
 def test_the_file_is_the_shared_one() -> None:
-    # Byte for byte: git's blob id of pontkit's file at revotech-group/pontkit a31e255b.
+    # Byte for byte: git's blob id of pontkit's file at revotech-group/pontkit 67f89e84.
     import hashlib
 
     data = FILE.read_bytes()
     blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 - git's object id
-    assert blob == "acebd7d884c77d69f972c714f902a76cd6bbf03d"
+    assert blob == "d85444263cf9f3ce56d5aa1e33dd7a344d5697cd"
     assert set(SHARED["kinds"]) == set(KINDS)
 
 

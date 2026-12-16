@@ -1163,7 +1163,16 @@ def test_billing_down_with_every_feature_allowed_goes_ahead_and_writes_late(
             "on_behalf_of": {"type": "user", "id": "user_alice"},
         },
     ]
-    assert billing.to("/holds/release") == []
+    # Then the hold that may have landed is released, so held lines 2 and 3, which the settle does not
+    # name, never expire at their estimates.
+    assert billing.to("/holds/release") == [
+        {"subject": {"type": "organization", "id": "org_acme"}, "transaction_id": "late_1"}
+    ]
+    assert billing.paths()[-3:] == [
+        "/v1/entitlements/consume",
+        "/v1/entitlements/consume",
+        "/v1/entitlements/holds/release",
+    ]
     assert billing.settle_errors == []
 
 
@@ -1173,7 +1182,7 @@ def test_a_late_write_billing_answers_late_is_retried_line_by_line(billing: Bill
     with starter(client):
         ask(claude)
     billing.holds = [lambda b: error(503, "entitlement_unavailable")]
-    answers = iter([recorded("usage_1"), None, recorded("usage_1", replayed=True), recorded("usage_2")])
+    answers = iter([recorded("usage_1"), None, recorded("usage_2")])
 
     def consume(body: dict[str, Any]) -> httpx.Response:
         answer = next(answers)
@@ -1183,17 +1192,17 @@ def test_a_late_write_billing_answers_late_is_retried_line_by_line(billing: Bill
     with starter(client, transaction_id="late_2"):
         ask(claude)
     deadline = time.monotonic() + 5
-    while len(billing.to("/v1/entitlements/consume")) < 4:  # the retry, on a worker thread
+    while not billing.to("/holds/release"):  # the retry, on a worker thread
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.005)
     client.close()
-    # A retry sends every line again: the line recorded already is answered replayed, never twice.
+    # The retry resumes at the line that got no answer: a line recorded is not sent again.
     assert [b["transaction_id"] for b in billing.to("/v1/entitlements/consume")] == [
         "late_2:1",
         "late_2:4",
-        "late_2:1",
         "late_2:4",
     ]
+    assert [b["transaction_id"] for b in billing.to("/holds/release")] == ["late_2"]
     assert billing.settle_errors == []
 
 
@@ -1207,14 +1216,17 @@ def test_a_late_write_billing_refuses_is_reported(billing: Billing, provider: Pr
     with starter(client, transaction_id="late_3"):
         ask(claude)
     client.close()
-    (failure,) = billing.settle_errors
-    assert (failure.action, failure.code, failure.transaction_id, failure.hold_id) == (
-        "settle",
-        "module_required",
-        "late_3",
-        None,
-    )
-    assert len(billing.to("/v1/entitlements/consume")) == 1
+    # Each line refused is told, the rest still sent; the hold is left to expire, the backstop.
+    assert [(f.action, f.code, f.transaction_id, f.hold_id) for f in billing.settle_errors] == [
+        ("record_only", "module_required", "late_3", None),
+        ("record_only", "module_required", "late_3", None),
+    ]
+    assert [[line["feature"] for line in f.lines] for f in billing.settle_errors] == [
+        ["llm_input_tokens"],
+        ["llm_output_tokens"],
+    ]
+    assert len(billing.to("/v1/entitlements/consume")) == 2
+    assert billing.to("/holds/release") == []
 
 
 def test_billing_down_with_a_feature_never_seen_refuses(billing: Billing, provider: Provider) -> None:
@@ -1426,4 +1438,5 @@ async def test_async_billing_down_writes_each_line_record_only(billing: Billing,
         ("late_a.2:1", "llm_input_tokens", "12", True, True),
         ("late_a.2:4", "llm_output_tokens", "5", True, None),
     ]
+    assert [b["transaction_id"] for b in billing.to("/holds/release")] == ["late_a.2"]
     assert billing.settle_errors == []

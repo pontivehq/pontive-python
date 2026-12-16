@@ -388,16 +388,17 @@ class UsageDeliveryError(PontiveError):
 class SettleDeliveryError(PontiveError):
     """
     A hold's settle or release that billing never took (pontive-spec 56 §6.1;
-    57 §7.3), or the consume of a call billing did not answer for. Each is
+    57 §7.3), or the late write of a call billing did not answer for. Each is
     sent off the response path and retried, keyed by the hold or the
     transaction, until billing answers or the hold expires; this is what is
     left. Passed to the client's ``on_settle_error`` (else logged). An
     unsettled hold expires at its held amounts.
 
     :attr:`action` is ``settle``, ``release``, ``release_by_transaction`` or
-    ``consume``; :attr:`code` is billing's refusal (``hold_closed``,
-    ``hold_not_found``, ``hold_lines_invalid``, a refused consume's or hold's
-    reason, …), or None for no answer, the cause chained.
+    ``record_only``, the late write's record-only consume of the call or of
+    one of its lines; :attr:`code` is billing's refusal (``hold_closed``,
+    ``hold_not_found``, ``hold_lines_invalid``, ``module_required``, …), or
+    None for no answer, the cause chained.
     """
 
     def __init__(
@@ -412,13 +413,13 @@ class SettleDeliveryError(PontiveError):
     ) -> None:
         #: Why it was not taken.
         self.code = code
-        #: ``settle``, ``release``, ``release_by_transaction`` or ``consume``.
+        #: ``settle``, ``release``, ``release_by_transaction`` or ``record_only``.
         self.action = action
         #: The hold, when its id was known.
         self.hold_id = hold_id
         #: The hold's transaction id.
         self.transaction_id = transaction_id
-        #: A settle's lines, as they were sent.
+        #: A settle's lines, as they were sent; for ``record_only``, the lines not recorded.
         self.lines = lines or []
         what = f"hold {hold_id}" if hold_id else f"the hold of transaction {transaction_id}"
         super().__init__(f"pontive: {action} of {what} not taken: {code + ': ' if code else ''}{message}")

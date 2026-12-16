@@ -24,7 +24,8 @@ the hold id, until billing answers or the hold expires.
   ``entitlement_unavailable`` true on its decision, and its usage is recorded
   in the background once billing answers, by billing's record-only consume:
   under the same transaction id in consume mode, and in hold mode one per
-  settled line under ``{transaction_id}:{n}``, the ids a settle gives them.
+  settled line under ``{transaction_id}:{n}``, the ids a settle gives them,
+  then a release of the hold that may have landed.
 """
 
 from __future__ import annotations
@@ -762,20 +763,26 @@ def _options(request_options: RequestOptions | None) -> RequestOptions:
 #
 # - Consume mode: one record-only consume under the plain transaction id, the id of the
 #   event a consume that landed recorded. Billing answers that event, replayed.
-# - Hold mode and pontive.ai: one record-only consume per settled line, under
-#   ``{transaction_id}:{n}``, n the place from 1 of the held line it settles, as billing's
-#   settle and expiry number a line's event: each settle line takes the first held line of
-#   its feature not yet taken. A hold that landed with its answer lost, settled or expired
-#   later, records nothing again for such a line and answers the event recorded here
-#   (billing-svc 78ebb19d, ``holds_settle.go`` and the settle statement). Each event carries
-#   the held line's event type, and its properties with the settle line's set over them, the
-#   call marker included, as a settle records them. A line of zero records nothing, as in a
-#   settle; a held line the settle leaves out is not written, and a hold that landed records
-#   it at its held quantity when it expires.
+# - Hold mode and pontive.ai: :class:`LateHold`, one record-only consume per settled line
+#   above zero, under ``{transaction_id}:{n}``, n the place from 1 of the held line it
+#   settles, as billing's settle and expiry number a line's event: each settle line takes the
+#   first held line of its feature not yet taken. A hold that landed with its answer lost,
+#   settled or expired later, records nothing again for such a line and answers the event
+#   recorded here (billing-svc 78ebb19d, ``holds_settle.go`` and the settle statement). Each
+#   event carries the held line's event type, and its properties with the settle line's set
+#   over them, the call marker included, as a settle records them, and the hold's
+#   attribution. Once every line is recorded, a hold that may have landed is released by its
+#   transaction id, ``hold_not_found`` or ``hold_closed`` being nothing to release: left to
+#   expire, it would record its unrecorded held lines at their held amounts, a line of zero
+#   held at its estimate with the call marker among them. A line refused leaves the hold to
+#   expire, the backstop.
 #
-# A retry sends every line again; a line recorded already is answered replayed. Billing
-# refuses a record-only consume only on validation and while billing is off, which
-# on_settle_error receives. The client's key needs ``sys:meter:ingest``, in the decision role.
+# The lines go in order in one background job; a retry resumes at the first line billing has
+# not answered, so a line recorded is not sent again. A line billing refuses, which it does
+# only on validation and while billing is off, is reported to on_settle_error, and the rest
+# are still recorded. A line the hold lacks is refused as billing's settle refuses it,
+# ``hold_lines_invalid``, and nothing is recorded. The client's key needs
+# ``sys:meter:ingest``, in the decision role.
 
 
 class _LinesInvalid(Exception):
@@ -783,6 +790,13 @@ class _LinesInvalid(Exception):
 
     #: As billing's settle refuses it.
     code = "hold_lines_invalid"
+
+
+#: Receives a late write's refusal: ``record_only`` and the lines not recorded, or ``release_by_transaction``.
+LateReport = Callable[[str, Exception, "list[SettleLineInput] | None"], None]
+
+#: A release by transaction id that finds nothing held: no hold landed, or it closed already.
+_NOTHING_HELD = ("hold_not_found", "hold_closed")
 
 
 def _is_zero(quantity: object) -> bool:
@@ -796,19 +810,21 @@ def _is_zero(quantity: object) -> bool:
 _ATTRIBUTION = ("actor", "on_behalf_of", "third_party_client_id", "via")
 
 
-def _recorded_lines(hold: CreateHoldRequest, lines: list[SettleLineInput]) -> list[ConsumeEntitlementRequest]:
+def _recorded_lines(
+    hold: CreateHoldRequest, lines: list[SettleLineInput]
+) -> list[tuple[SettleLineInput, ConsumeEntitlementRequest]]:
     """The record-only consumes of a hold's settle: one per line above zero, under its held line's id."""
     sent = cast("Mapping[str, Any]", hold)
     tid = sent["transaction_id"]
     held: list[Mapping[str, Any]] = list(sent.get("lines") or [])
     who = {k: sent[k] for k in ("customer_id", "subject", *_ATTRIBUTION) if k in sent}
     taken = [False] * len(held)
-    out: list[ConsumeEntitlementRequest] = []
+    out: list[tuple[SettleLineInput, ConsumeEntitlementRequest]] = []
     for line in lines:
         feature = line["feature"]
         n = next((i for i, h in enumerate(held) if not taken[i] and h.get("feature") == feature), None)
         if n is None:
-            raise _LinesInvalid(f"the hold of transaction {tid} holds no line of feature {feature} to record")
+            raise _LinesInvalid(f"the hold of transaction {tid} holds no line of feature {feature} to settle")
         taken[n] = True
         quantity = line.get("quantity")
         if _is_zero(quantity):
@@ -821,7 +837,7 @@ def _recorded_lines(hold: CreateHoldRequest, lines: list[SettleLineInput]) -> li
         properties = {**(held[n].get("properties") or {}), **(line.get("properties") or {})}
         if properties:
             body["properties"] = properties
-        out.append(cast("ConsumeEntitlementRequest", body))
+        out.append((line, cast("ConsumeEntitlementRequest", body)))
     return out
 
 
@@ -854,30 +870,119 @@ async def late_consume_async(
         raise _NotPaid(cast("Mapping[str, Any]", answer))
 
 
-def late_hold(
-    entitlements: BillingEntitlements,
-    hold: CreateHoldRequest,
-    lines: list[SettleLineInput],
-    learn: Callable[[object], None],
-) -> None:
+class LateHold:
     """
     Hold mode's usage, and a metered LLM call's, once billing answers: ``hold``
-    is the hold the call would have made, and ``lines`` its settle, each line
-    recorded by a record-only consume under ``{transaction_id}:{n}``.
+    is the hold the call would have made and ``lines`` its settle. Each line
+    above zero is recorded by a record-only consume under
+    ``{transaction_id}:{n}``, then the hold that may have landed is released
+    by its transaction id. :meth:`send` is the background job's one try: a
+    billing that does not answer raises, and the next try resumes at the line
+    it stopped at. Raises :class:`_LinesInvalid` when built for a line the
+    hold lacks.
     """
-    for body in _recorded_lines(hold, lines):
-        _recorded(body, entitlements.consume(body, request_options=_NO_RETRIES), learn)
+
+    def __init__(
+        self,
+        hold: CreateHoldRequest,
+        lines: list[SettleLineInput],
+        learn: Callable[[object], None],
+        report: LateReport,
+    ) -> None:
+        sent = cast("Mapping[str, Any]", hold)
+        self._records = _recorded_lines(hold, lines)
+        self._release = cast(
+            "ReleaseHoldByTransactionRequest",
+            {**{k: sent[k] for k in ("customer_id", "subject") if k in sent}, "transaction_id": sent["transaction_id"]},
+        )
+        self._learn = learn
+        self._report = report
+        self._next = 0
+        self._failed = False
+        #: What the job is sending now: ``record_only``, then ``release_by_transaction``.
+        self.action = "record_only"
+
+    def unrecorded(self) -> list[SettleLineInput]:
+        """The settle lines not recorded yet: those a job given up leaves to the hold's expiry."""
+        return [line for line, _ in self._records[self._next :]]
+
+    def _refused(self, err: Exception) -> None:
+        """A line billing answered with a refusal: told, and the hold left to expire."""
+        if _retryable(err):
+            raise err
+        self._failed = True
+        self._report("record_only", err, [self._records[self._next][0]])
+
+    def _unreleased(self, err: APIError) -> None:
+        if _retryable(err):
+            raise err
+        if err.code not in _NOTHING_HELD:
+            self._report("release_by_transaction", err, None)
+
+    def send(self, entitlements: BillingEntitlements) -> None:
+        while self._next < len(self._records):
+            body = self._records[self._next][1]
+            try:
+                _recorded(body, entitlements.consume(body, request_options=_NO_RETRIES), self._learn)
+            except Exception as err:
+                self._refused(err)
+            self._next += 1
+        if self._failed:
+            return
+        self.action = "release_by_transaction"
+        try:
+            entitlements.holds.release_by_transaction(self._release, request_options=_NO_RETRIES)
+        except APIError as err:
+            self._unreleased(err)
+
+    async def send_async(self, entitlements: AsyncBillingEntitlements) -> None:
+        """:meth:`send` for asyncio."""
+        while self._next < len(self._records):
+            body = self._records[self._next][1]
+            try:
+                _recorded(body, await entitlements.consume(body, request_options=_NO_RETRIES), self._learn)
+            except Exception as err:
+                self._refused(err)
+            self._next += 1
+        if self._failed:
+            return
+        self.action = "release_by_transaction"
+        try:
+            await entitlements.holds.release_by_transaction(self._release, request_options=_NO_RETRIES)
+        except APIError as err:
+            self._unreleased(err)
 
 
-async def late_hold_async(
-    entitlements: AsyncBillingEntitlements,
+def late_hold_job(
+    key: str,
     hold: CreateHoldRequest,
     lines: list[SettleLineInput],
     learn: Callable[[object], None],
-) -> None:
-    """:func:`late_hold` for asyncio."""
-    for body in _recorded_lines(hold, lines):
-        _recorded(body, await entitlements.consume(body, request_options=_NO_RETRIES), learn)
+    handler: SettleErrorHandler | None,
+    send: Callable[[LateHold], Any],
+) -> _Job | None:
+    """
+    The background job of a held call's late write, ``send`` its one try;
+    None when a line the hold lacks refuses it, reported, and nothing is sent.
+    """
+    tid: str = cast("Mapping[str, Any]", hold)["transaction_id"]
+
+    def report(action: str, err: Exception, unrecorded: list[SettleLineInput] | None) -> None:
+        try:
+            _report_settle(handler, _settle_failure(action, None, tid, cast("list[Any] | None", unrecorded), err))
+        except Exception:
+            _logger.exception("[pontive] on_settle_error raised")
+
+    try:
+        late = LateHold(hold, lines, learn, report)
+    except _LinesInvalid as err:
+        report("record_only", err, lines)
+        return None
+
+    def fail(err: Exception) -> None:
+        report(late.action, err, late.unrecorded() if late.action == "record_only" else None)
+
+    return _Job(key=key, run=lambda: send(late), fail=fail, until=_until(None))
 
 
 # --- end of the record-only consume switch --------------------------------------------------
@@ -1019,7 +1124,8 @@ class Decisions(_GeneratedDecisions):
         ``allow``, the handle has no ``hold_id``: its settle records each line
         once billing answers, by a record-only consume under
         ``{transaction_id}:{n}``, the id a settle of the n-th held line gives
-        its event, and its release sends nothing.
+        its event, then releases a hold that may have landed by its
+        transaction id, as its release does.
         """
         call = _call(
             principal,
@@ -1107,27 +1213,27 @@ class Decisions(_GeneratedDecisions):
         self._background.submit(_Job(key=key, run=run, fail=fail, until=_until(expires_at)))
 
     def _send_consume(self, call: _Call) -> None:
-        """The consume of a call billing did not answer, sent once it does."""
+        """The usage of a call billing did not answer, recorded once it does."""
 
         def run() -> None:
             late_consume(
                 self._entitlements, _consume_later(call), lambda answer: _learn(self._on_unavailable, call, answer)
             )
 
-        self._submit(f"consume:{call.transaction_id}", run, "consume", None, call, None, None)
+        self._submit(f"consume:{call.transaction_id}", run, "record_only", None, call, None, None)
 
     def _send_hold(self, call: _Call, lines: list[SettleLineInput]) -> None:
-        """The settle of a hold billing did not make: it holds the decision's lines, then settles them."""
-
-        def run() -> None:
-            late_hold(
-                self._entitlements,
-                _hold_later(call),
-                lines,
-                lambda answer: _learn(self._on_unavailable, call, answer),
-            )
-
-        self._submit(f"hold:{call.transaction_id}", run, "settle", None, call, cast("list[Any]", lines), None)
+        """The settle of a hold billing did not make, recorded line by line once it answers."""
+        job = late_hold_job(
+            f"hold:{call.transaction_id}",
+            _hold_later(call),
+            lines,
+            lambda answer: _learn(self._on_unavailable, call, answer),
+            self._on_settle_error,
+            lambda late: late.send(self._entitlements),
+        )
+        if job is not None:
+            self._background.submit(job)
 
     def _settle(self, hold: DecisionHold, lines: list[SettleLineInput]) -> None:
         if hold.hold_id is None:
@@ -1147,7 +1253,9 @@ class Decisions(_GeneratedDecisions):
 
     def _release(self, hold: DecisionHold) -> None:
         if hold.hold_id is None:
-            return  # billing held nothing
+            # Billing did not answer: a hold that may have landed with its answer lost is released.
+            self._release_by_transaction(hold._call)
+            return
         hold_id = hold.hold_id
         self._submit(
             f"hold:{hold_id}",
@@ -1333,18 +1441,19 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
                 self._entitlements, _consume_later(call), lambda answer: _learn(self._on_unavailable, call, answer)
             )
 
-        self._submit(f"consume:{call.transaction_id}", run, "consume", None, call, None, None)
+        self._submit(f"consume:{call.transaction_id}", run, "record_only", None, call, None, None)
 
     def _send_hold(self, call: _Call, lines: list[SettleLineInput]) -> None:
-        async def run() -> None:
-            await late_hold_async(
-                self._entitlements,
-                _hold_later(call),
-                lines,
-                lambda answer: _learn(self._on_unavailable, call, answer),
-            )
-
-        self._submit(f"hold:{call.transaction_id}", run, "settle", None, call, cast("list[Any]", lines), None)
+        job = late_hold_job(
+            f"hold:{call.transaction_id}",
+            _hold_later(call),
+            lines,
+            lambda answer: _learn(self._on_unavailable, call, answer),
+            self._on_settle_error,
+            lambda late: late.send_async(self._entitlements),
+        )
+        if job is not None:
+            self._background.submit(job)
 
     def _settle(self, hold: AsyncDecisionHold, lines: list[SettleLineInput]) -> None:
         if hold.hold_id is None:
@@ -1360,6 +1469,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
 
     def _release(self, hold: AsyncDecisionHold) -> None:
         if hold.hold_id is None:
+            self._release_by_transaction(hold._call)
             return
         hold_id = hold.hold_id
 

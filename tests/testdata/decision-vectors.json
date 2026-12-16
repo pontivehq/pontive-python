@@ -1,5 +1,5 @@
 {
-  "about": "pontive-spec 56 §6.1: requireAndConsume and requireAndHold, the same in every Pontive server SDK. Each vector is one call: the principal the resource-server middleware verified, the caller's options, the requests the SDK makes before it returns or throws with the answers they get, the requests it then sends in the background, and what it returns or throws. Bodies are compared as JSON values, so key order does not matter; a field absent from a request body must be absent from what the SDK sends. 'remembered' seeds the SDK's memory of each feature's last on_unavailable, per paying Customer, before the call, and 'remembers' lists entries that must be in it after the call. A payer is the subject the SDK names, the token's organization, or the customer_id the caller passes. 'deadline_seconds' is how long a consume_busy may be retried. 'http' is what the HTTP middleware answers for the error: its status, the error code in body.error or body.error.code, a header, and a 402's limit; null when the middleware passes the error on. 'tool_error' is the text of the MCP adapters' tool error for the tool pay_invoice.",
+  "about": "pontive-spec 56 §6.1: requireAndConsume and requireAndHold, the same in every Pontive server SDK. Each vector is one call: the principal the resource-server middleware verified, the caller's options, the requests the SDK makes before it returns or throws with the answers they get, the requests it then sends in the background, and what it returns or throws. Bodies are compared as JSON values, so key order does not matter; a field absent from a request body must be absent from what the SDK sends. 'remembered' seeds the SDK's memory of each feature's last on_unavailable, per paying Customer, before the call, and 'remembers' lists entries that must be in it after the call. A payer is the subject the SDK names, the token's organization, or the customer_id the caller passes. 'deadline_seconds' is how long a consume_busy may be retried. 'http' is what the HTTP middleware answers for the error: its status, the error code in body.error or body.error.code, a header, and a 402's limit; null when the middleware passes the error on. 'tool_error' is the text of the MCP adapters' tool error for the tool pay_invoice. A call let through while billing did not answer is recorded in the background by billing's record-only consume, record_only true: in require_and_consume one under the call's transaction_id, in require_and_hold one per settled line above zero under {transaction_id}:{n}, n the place in the hold of the held line a settle records the line over, the first of its feature not yet taken, with that held line's event_type and properties and the settled line's properties over them, then, once every line is recorded, a release by transaction_id of the hold a lost answer may have left, which records nothing and closes it so it never expires at its held amounts; hold_not_found means none was held. A line billing refuses leaves the hold to expire instead.",
   "kinds": {
     "insufficient_scope": "a scope in options.scopes the token was not granted; nothing is asked. TypeScript InsufficientScopeError",
     "transaction_id_required": "no transaction_id; nothing is asked. TypeScript TransactionIdRequiredError, a TypeError",
@@ -370,7 +370,7 @@
       "http": {"status": 503, "code": "entitlement_unavailable"}
     },
     {
-      "name": "billing does not answer, and the feature was last seen allow: allowed, and the consume is sent with the same transaction_id once billing answers",
+      "name": "billing does not answer, and the feature was last seen allow: allowed, and the usage is recorded by a record-only consume under the same transaction_id once billing answers",
       "call": "require_and_consume",
       "principal": "delegated",
       "options": {"permission": "invoice_pay", "resource": {"type": "invoice", "id": "res_inv42"}, "feature": "ai_credits", "quantity": "12", "transaction_id": "mcp_s81Hq2:17", "event_type": "tool_call", "properties": {"tool": "pay_invoice"}},
@@ -383,8 +383,8 @@
       ],
       "background": [
         {
-          "request": {"method": "POST", "path": "/v1/entitlements/consume", "body": {"subject": {"type": "organization", "id": "org_acme"}, "feature": "ai_credits", "quantity": "12", "transaction_id": "mcp_s81Hq2:17", "event_type": "tool_call", "properties": {"tool": "pay_invoice"}, "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}}},
-          "response": {"status": 200, "body": {"object": "entitlement_consumption", "allowed": true, "reason": null, "value": "500", "limit": null, "event_id": "usage_01jf8x2k3m4n5p6q7r8s9t0v1w", "replayed": false, "warnings": [], "explanation": null, "on_unavailable": "allow"}}
+          "request": {"method": "POST", "path": "/v1/entitlements/consume", "body": {"subject": {"type": "organization", "id": "org_acme"}, "feature": "ai_credits", "quantity": "12", "transaction_id": "mcp_s81Hq2:17", "event_type": "tool_call", "properties": {"tool": "pay_invoice"}, "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "record_only": true}},
+          "response": {"status": 200, "body": {"object": "entitlement_consumption", "allowed": true, "reason": null, "value": null, "limit": null, "event_id": "usage_01jf8x2k3m4n5p6q7r8s9t0v1w", "replayed": false, "warnings": [], "explanation": null, "on_unavailable": "allow", "customer_id": "cus_acme"}}
         }
       ],
       "returns": {"object": "decision", "allowed": true, "refused_by": null, "reason": null, "transaction_id": "mcp_s81Hq2:17", "customer_id": null, "principal": null, "authorization": {"allowed": true, "reason": null, "refused_side": null, "approval_request": null, "retry_after": null}, "entitlement": null, "explanation": null, "entitlement_unavailable": true},
@@ -499,29 +499,87 @@
       "tool_error": "The tool \"pay_invoice\" was not run: the balance for llm_output_tokens is used up."
     },
     {
-      "name": "billing does not answer in hold mode, and every line was last seen allow: allowed with no hold, and the settle holds and settles once billing answers",
+      "name": "billing does not answer in hold mode, and every line was last seen allow: allowed with no hold, and each settled line is recorded by a record-only consume under {transaction_id}:{n} once billing answers",
       "call": "require_and_hold",
       "principal": "delegated",
-      "options": {"permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "transaction_id": "mcp_s81Hq2:18", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true}, {"feature": "llm_output_tokens", "quantity": "1024"}], "hold_ttl": 120},
+      "options": {"permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "transaction_id": "mcp_s81Hq2:18", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true, "event_type": "llm_call", "properties": {"model": "claude-x", "call": true}}, {"feature": "llm_output_tokens", "quantity": "1024", "event_type": "llm_call", "properties": {"model": "claude-x"}}], "hold_ttl": 120},
       "remembered": [{"payer": {"subject": {"type": "organization", "id": "org_acme"}}, "on_unavailable": {"llm_input_tokens": "allow", "llm_output_tokens": "allow"}}],
       "exchanges": [
         {
-          "request": {"method": "POST", "path": "/v1/decisions", "body": {"token": "eyJhbGciOiJSUzI1NiJ9.delegated-alice-research.sig", "permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "mode": "hold", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true}, {"feature": "llm_output_tokens", "quantity": "1024"}], "hold_ttl": 120, "transaction_id": "mcp_s81Hq2:18"}},
+          "request": {"method": "POST", "path": "/v1/decisions", "body": {"token": "eyJhbGciOiJSUzI1NiJ9.delegated-alice-research.sig", "permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "mode": "hold", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true, "event_type": "llm_call", "properties": {"model": "claude-x", "call": true}}, {"feature": "llm_output_tokens", "quantity": "1024", "event_type": "llm_call", "properties": {"model": "claude-x"}}], "hold_ttl": 120, "transaction_id": "mcp_s81Hq2:18"}},
           "response": {"status": 503, "body": {"error": {"type": "internal_error", "code": "entitlement_unavailable", "message": "billing-svc did not answer after authorization answered", "details": [{"field": "authorization.allowed", "message": "true"}]}}}
         }
       ],
-      "then": {"settle": [{"feature": "llm_input_tokens", "quantity": "812"}, {"feature": "llm_output_tokens", "quantity": "301"}]},
+      "then": {"settle": [{"feature": "llm_input_tokens", "quantity": "812", "properties": {"model": "claude-x-1", "request_id": "req_011"}}, {"feature": "llm_output_tokens", "quantity": "301"}]},
       "background": [
         {
-          "request": {"method": "POST", "path": "/v1/entitlements/holds", "body": {"subject": {"type": "organization", "id": "org_acme"}, "transaction_id": "mcp_s81Hq2:18", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true}, {"feature": "llm_output_tokens", "quantity": "1024"}], "ttl": 120, "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}}},
-          "response": {"status": 200, "body": {"object": "entitlement_hold", "allowed": true, "reason": null, "limit": null, "feature": null, "hold": {"hold_id": "hold_01jf8x2k3m4n5p6q7r8s9t0v1d", "status": "held", "expires_at": "2026-12-16T10:12:00Z", "lines": []}, "near_limit": false, "replayed": false, "warnings": [], "on_unavailable": {"llm_input_tokens": "allow", "llm_output_tokens": "allow"}}}
+          "request": {"method": "POST", "path": "/v1/entitlements/consume", "body": {"subject": {"type": "organization", "id": "org_acme"}, "feature": "llm_input_tokens", "quantity": "812", "transaction_id": "mcp_s81Hq2:18:1", "event_type": "llm_call", "properties": {"model": "claude-x-1", "call": true, "request_id": "req_011"}, "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "record_only": true}},
+          "response": {"status": 200, "body": {"object": "entitlement_consumption", "allowed": true, "reason": null, "value": null, "limit": null, "event_id": "usage_01jf8x2k3m4n5p6q7r8s9t0v1e", "replayed": false, "warnings": [], "explanation": null, "on_unavailable": "allow", "customer_id": "cus_acme"}}
         },
         {
-          "request": {"method": "POST", "path": "/v1/entitlements/holds/hold_01jf8x2k3m4n5p6q7r8s9t0v1d/settle", "body": {"lines": [{"feature": "llm_input_tokens", "quantity": "812"}, {"feature": "llm_output_tokens", "quantity": "301"}]}},
-          "response": {"status": 200, "body": {"object": "hold_settlement", "hold": null, "event_ids": ["usage_01jf8x2k3m4n5p6q7r8s9t0v1e", "usage_01jf8x2k3m4n5p6q7r8s9t0v1f"]}}
+          "request": {"method": "POST", "path": "/v1/entitlements/consume", "body": {"subject": {"type": "organization", "id": "org_acme"}, "feature": "llm_output_tokens", "quantity": "301", "transaction_id": "mcp_s81Hq2:18:2", "event_type": "llm_call", "properties": {"model": "claude-x"}, "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "record_only": true}},
+          "response": {"status": 200, "body": {"object": "entitlement_consumption", "allowed": true, "reason": null, "value": null, "limit": null, "event_id": "usage_01jf8x2k3m4n5p6q7r8s9t0v1f", "replayed": false, "warnings": [], "explanation": null, "on_unavailable": "allow", "customer_id": "cus_acme"}}
+        },
+        {
+          "request": {"method": "POST", "path": "/v1/entitlements/holds/release", "body": {"subject": {"type": "organization", "id": "org_acme"}, "transaction_id": "mcp_s81Hq2:18"}},
+          "response": {"status": 404, "body": {"error": {"type": "not_found", "code": "hold_not_found", "message": "no hold of this Customer's for the transaction_id"}}}
         }
       ],
       "returns": {"object": "decision", "allowed": true, "refused_by": null, "reason": null, "transaction_id": "mcp_s81Hq2:18", "customer_id": null, "principal": null, "authorization": {"allowed": true, "reason": null, "refused_side": null, "approval_request": null, "retry_after": null}, "entitlement": null, "explanation": null, "entitlement_unavailable": true},
+      "hold_id": null,
+      "error": null
+    },
+    {
+      "name": "billing does not answer in hold mode: a settled line is numbered by the held line of its feature, whatever its place in the settle, and a line of zero records nothing",
+      "call": "require_and_hold",
+      "principal": "delegated",
+      "options": {"permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "transaction_id": "mcp_s81Hq2:19", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true}, {"feature": "llm_output_tokens", "quantity": "1024"}]},
+      "remembered": [{"payer": {"subject": {"type": "organization", "id": "org_acme"}}, "on_unavailable": {"llm_input_tokens": "allow", "llm_output_tokens": "allow"}}],
+      "exchanges": [
+        {
+          "request": {"method": "POST", "path": "/v1/decisions", "body": {"token": "eyJhbGciOiJSUzI1NiJ9.delegated-alice-research.sig", "permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "mode": "hold", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true}, {"feature": "llm_output_tokens", "quantity": "1024"}], "transaction_id": "mcp_s81Hq2:19"}},
+          "response": {"status": 503, "body": {"error": {"type": "internal_error", "code": "entitlement_unavailable", "message": "billing-svc did not answer after authorization answered", "details": [{"field": "authorization.allowed", "message": "true"}]}}}
+        }
+      ],
+      "then": {"settle": [{"feature": "llm_output_tokens", "quantity": "301"}, {"feature": "llm_input_tokens", "quantity": "0"}]},
+      "background": [
+        {
+          "request": {"method": "POST", "path": "/v1/entitlements/consume", "body": {"subject": {"type": "organization", "id": "org_acme"}, "feature": "llm_output_tokens", "quantity": "301", "transaction_id": "mcp_s81Hq2:19:2", "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "record_only": true}},
+          "response": {"status": 200, "body": {"object": "entitlement_consumption", "allowed": true, "reason": null, "value": null, "limit": null, "event_id": "usage_01jf8x2k3m4n5p6q7r8s9t0v1g", "replayed": false, "warnings": [], "explanation": null, "on_unavailable": "allow", "customer_id": "cus_acme"}}
+        },
+        {
+          "request": {"method": "POST", "path": "/v1/entitlements/holds/release", "body": {"subject": {"type": "organization", "id": "org_acme"}, "transaction_id": "mcp_s81Hq2:19"}},
+          "response": {"status": 404, "body": {"error": {"type": "not_found", "code": "hold_not_found", "message": "no hold of this Customer's for the transaction_id"}}}
+        }
+      ],
+      "returns": {"object": "decision", "allowed": true, "refused_by": null, "reason": null, "transaction_id": "mcp_s81Hq2:19", "customer_id": null, "principal": null, "authorization": {"allowed": true, "reason": null, "refused_side": null, "approval_request": null, "retry_after": null}, "entitlement": null, "explanation": null, "entitlement_unavailable": true},
+      "hold_id": null,
+      "error": null
+    },
+    {
+      "name": "billing does not answer in hold mode, and the hold landed though its answer was lost: once every line is recorded the hold is released, so held line 1, settled at zero with its call marker, never expires at its estimate",
+      "call": "require_and_hold",
+      "principal": "delegated",
+      "options": {"permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "transaction_id": "mcp_s81Hq2:20", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true, "event_type": "llm_call", "properties": {"model": "claude-x", "call": true}}, {"feature": "llm_output_tokens", "quantity": "1024", "event_type": "llm_call", "properties": {"model": "claude-x"}}]},
+      "remembered": [{"payer": {"subject": {"type": "organization", "id": "org_acme"}}, "on_unavailable": {"llm_input_tokens": "allow", "llm_output_tokens": "allow"}}],
+      "exchanges": [
+        {
+          "request": {"method": "POST", "path": "/v1/decisions", "body": {"token": "eyJhbGciOiJSUzI1NiJ9.delegated-alice-research.sig", "permission": "document_summarize", "resource": {"type": "document", "id": "res_doc7"}, "mode": "hold", "lines": [{"feature": "llm_input_tokens", "quantity": "1200", "estimated": true, "event_type": "llm_call", "properties": {"model": "claude-x", "call": true}}, {"feature": "llm_output_tokens", "quantity": "1024", "event_type": "llm_call", "properties": {"model": "claude-x"}}], "transaction_id": "mcp_s81Hq2:20"}},
+          "response": {"status": 503, "body": {"error": {"type": "internal_error", "code": "entitlement_unavailable", "message": "billing-svc did not answer after authorization answered", "details": [{"field": "authorization.allowed", "message": "true"}]}}}
+        }
+      ],
+      "then": {"settle": [{"feature": "llm_input_tokens", "quantity": "0"}, {"feature": "llm_output_tokens", "quantity": "301", "properties": {"call": true}}]},
+      "background": [
+        {
+          "request": {"method": "POST", "path": "/v1/entitlements/consume", "body": {"subject": {"type": "organization", "id": "org_acme"}, "feature": "llm_output_tokens", "quantity": "301", "transaction_id": "mcp_s81Hq2:20:2", "event_type": "llm_call", "properties": {"model": "claude-x", "call": true}, "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "record_only": true}},
+          "response": {"status": 200, "body": {"object": "entitlement_consumption", "allowed": true, "reason": null, "value": null, "limit": null, "event_id": "usage_01jf8x2k3m4n5p6q7r8s9t0v1h", "replayed": false, "warnings": [], "explanation": null, "on_unavailable": "allow", "customer_id": "cus_acme"}}
+        },
+        {
+          "request": {"method": "POST", "path": "/v1/entitlements/holds/release", "body": {"subject": {"type": "organization", "id": "org_acme"}, "transaction_id": "mcp_s81Hq2:20"}},
+          "response": {"status": 200, "body": {"object": "hold", "id": "hold_01jf8x2k3m4n5p6q7r8s9t0v1h", "customer_id": "cus_acme", "transaction_id": "mcp_s81Hq2:20", "status": "released", "actor": {"type": "agent", "id": "agt_research", "instance": "pod-7f3"}, "on_behalf_of": {"type": "user", "id": "user_alice"}, "third_party_client_id": null, "via": null, "lines": [], "expires_at": "2026-12-16T10:10:00Z", "created_at": "2026-12-16T10:00:00Z"}}
+        }
+      ],
+      "returns": {"object": "decision", "allowed": true, "refused_by": null, "reason": null, "transaction_id": "mcp_s81Hq2:20", "customer_id": null, "principal": null, "authorization": {"allowed": true, "reason": null, "refused_side": null, "approval_request": null, "retry_after": null}, "entitlement": null, "explanation": null, "entitlement_unavailable": true},
       "hold_id": null,
       "error": null
     },

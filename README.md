@@ -527,9 +527,13 @@ async with await client.decisions.require_and_hold(
   once billing answers, by billing's record-only consume, which records
   without deciding: under the same transaction id in consume mode, and in
   hold mode one per settled line under `{transaction_id}:{n}`, the id a settle
-  of the n-th held line gives its event. A write that landed after all, a
-  consume or a hold later settled or expired, answers those events, so the
-  usage never counts twice. A feature never answered is refused with
+  of the n-th held line gives its event, the first held line of its feature
+  not yet taken. A write that landed after all, a consume or a hold later
+  settled or expired, answers those events, so the usage never counts twice.
+  Once every line is recorded, a hold that may have landed is released by its
+  transaction id, so it never expires at its held amounts; a line billing
+  refuses goes to `on_settle_error` as `record_only`, and the hold is then
+  left to expire. A feature never answered is refused with
   `EntitlementUnavailableError`.
 
 `Pontive` is the same, without `await`. `client.decisions.decide(body)` is the
@@ -657,8 +661,8 @@ keep their own.
   do; when all allow, the call goes ahead and its usage is recorded once
   billing answers, one record-only consume per settle line under
   `{transaction_id}:{n}`, as a hold-mode paid call's is, the call marker
-  included. Otherwise the hold whose answer was lost is released by its
-  transaction id.
+  included, then the hold that may have landed released. Otherwise the hold
+  whose answer was lost is released by its transaction id.
 
 `bind(feature=...)` takes one feature for every input and output token, or
 `{"input": ..., "output": ..., "cached_input": ..., "cache_write": ..., "requests": ...}`,

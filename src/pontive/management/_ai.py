@@ -35,8 +35,7 @@ from ._decisions import (
     _settle_failure,
     _SyncBackground,
     _until,
-    late_hold,
-    late_hold_async,
+    late_hold_job,
 )
 from ._errors import APIError, CustomerUnresolvedError
 from ._usage import (
@@ -247,12 +246,16 @@ class _SyncBound(_BoundBase):
     def write_late(self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]) -> None:
         hold, settled = self._late(attempt, held, lines)
         entitlements = self._ai._entitlements
-        key = f"late:{attempt.transaction_id}"
-        self._background.submit(
-            self._job(
-                key, lambda: late_hold(entitlements, hold, settled, self.learn), "settle", attempt, None, lines, None
-            )
+        job = late_hold_job(
+            f"late:{attempt.transaction_id}",
+            hold,
+            settled,
+            self.learn,
+            self._on_settle_error,
+            lambda late: late.send(entitlements),
         )
+        if job is not None:
+            self._background.submit(job)
 
 
 class _AsyncBound(_BoundBase):
@@ -330,12 +333,16 @@ class _AsyncBound(_BoundBase):
     def write_late(self, attempt: Attempt, held: list[dict[str, Any]], lines: list[dict[str, Any]]) -> None:
         hold, settled = self._late(attempt, held, lines)
         entitlements = self._ai._entitlements
-
-        async def run() -> None:
-            await late_hold_async(entitlements, hold, settled, self.learn)
-
-        key = f"late:{attempt.transaction_id}"
-        self._background.submit(self._job(key, run, "settle", attempt, None, lines, None))
+        job = late_hold_job(
+            f"late:{attempt.transaction_id}",
+            hold,
+            settled,
+            self.learn,
+            self._on_settle_error,
+            lambda late: late.send_async(entitlements),
+        )
+        if job is not None:
+            self._background.submit(job)
 
 
 class Binding:
