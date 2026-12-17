@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+
+if TYPE_CHECKING:
+    from typing_extensions import Required
 
 __all__ = [
     "Activity",
@@ -243,9 +246,9 @@ class ComplianceTags(TypedDict, total=False):
 
 
 class CreateDomainRequest(TypedDict, total=False):
-    domain: str
+    domain: Required[str]
     """The hostname, e.g. auth.acme.com"""
-    instance_id: str
+    instance_id: Required[str]
     """The ID of the instance to add the domain to"""
 
 
@@ -258,7 +261,7 @@ class CreateDomainResponse(TypedDict, total=False):
 class CreateInstanceRequest(TypedDict, total=False):
     description: str
     """The description of the instance (0-500 chars)"""
-    environment: Literal["production", "sandbox"]
+    environment: Required[Literal["production", "sandbox"]]
     """
     The environment of the instance. A project holds at most one production instance. One of:
     production, sandbox.
@@ -269,7 +272,7 @@ class CreateInstanceRequest(TypedDict, total=False):
     The name of the instance (1-100 chars). Required for sandbox; must be omitted for production
     (instance_name_not_settable).
     """
-    project_id: str
+    project_id: Required[str]
     """The ID of the project to create the instance in"""
     slug: str
     """
@@ -282,17 +285,17 @@ class CreateProjectRequest(TypedDict, total=False):
     description: str
     """The description of the project (0-500 chars)"""
     metadata: dict[str, str]
-    name: str
+    name: Required[str]
     """The name of the project (1-100 chars)"""
     region: Literal["us", "eu", "au"]
     """The region where the project is deployed One of: us, eu, au."""
-    tenancy_mode: Literal["b2b", "b2c"]
+    tenancy_mode: Required[Literal["b2b", "b2c"]]
     """
     The tenancy mode of the project: b2b, organizations of any members, or b2c, one organization per
     user. Required. A b2c project may be upgraded to b2b once, never back; nothing else changes it. One
     of: b2b, b2c.
     """
-    workspace_id: str
+    workspace_id: Required[str]
     """The ID of the workspace the project is created in"""
 
 
