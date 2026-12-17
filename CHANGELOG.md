@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.7](https://github.com/pontivehq/pontive-python/compare/v0.21.6...v0.21.7) (2026-12-17)
+
+
+### Bug Fixes
+
+* **platform:** regenerate from management-api v1.180.8 and platform-management-api v1.69.1, the instance's powered_by_badge ([bb49ce0](https://github.com/pontivehq/pontive-python/commit/bb49ce05a58b76d178d1baf20e9be364d8c22ebf))
+
 ## [0.21.6](https://github.com/pontivehq/pontive-python/compare/v0.21.5...v0.21.6) (2026-12-17)
 
 
