@@ -1,3 +1,5 @@
+![Pontive SDK for Python](https://raw.githubusercontent.com/pontivehq/pontive-python/main/.github/assets/banner.png)
+
 # Pontive SDK for Python
 
 [Pontive](https://www.pontive.com) for Python servers: protect an API or an MCP
