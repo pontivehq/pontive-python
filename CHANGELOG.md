@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.2](https://github.com/pontivehq/pontive-python/compare/v0.21.1...v0.21.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* the management client from management-api v1.180.1, whose sign-up fields are login_ids ([2b4c3d9](https://github.com/pontivehq/pontive-python/commit/2b4c3d9b4f2e9e1fc5d7707a4575db53dac1db03))
+
 ## [0.21.1](https://github.com/pontivehq/pontive-python/compare/v0.21.0...v0.21.1) (2026-12-16)
 
 
