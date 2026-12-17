@@ -21,7 +21,10 @@ installed-agent limits by source (:data:`AgentLimitSource`), and
 both count by. An install past a limit raises
 :class:`InstalledAgentLimitReachedError`. ``client.billing.catalog.templates``
 lists the catalog templates billing renders, such as ``ai_credits_starter``,
-and renders one into a catalog document to import.
+reads a version's parameters and billing's record of a template's imports, and
+renders one into a catalog document. ``client.billing.catalog.import_`` takes
+a template by reference in place of its document; an ``effective_at`` that
+would leave a rate series unpriced raises :class:`EffectiveAtBeforeRatesError`.
 """
 
 from ..errors import AuthorizationRefusedError, EntitlementRefusedError
@@ -54,6 +57,7 @@ from ._errors import (
     ConflictError,
     ConsumeBusyError,
     CustomerUnresolvedError,
+    EffectiveAtBeforeRatesError,
     EntitlementUnavailableError,
     InstalledAgentLimitReachedError,
     InternalServerError,
@@ -116,6 +120,7 @@ __all__ = [
     "DecisionHold",
     "DecisionHoldLine",
     "Decisions",
+    "EffectiveAtBeforeRatesError",
     "EntitlementDenialReason",
     "EntitlementRefusedError",
     "EntitlementUnavailableError",

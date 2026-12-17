@@ -732,7 +732,9 @@ list is awaited for its first page or walked with `async for`.
   `ActorLimitNotAllowedError` and `ActorLimitNotEditableError` (403),
   `ActorLimitTargetInvalidError` and `ActorLimitMeasureUnsupportedError`
   (422). An install past an installed-agent limit raises
-  `InstalledAgentLimitReachedError` (409).
+  `InstalledAgentLimitReachedError` (409), and a catalog import whose
+  `effective_at` would leave a rate series unpriced
+  `EffectiveAtBeforeRatesError` (422).
 - **Headers.** `request_options={"on_response": callback}` sees each response,
   for a header such as the `ETag` an `if_match=` update needs.
 - **Billing** is typed like the rest: `client.billing.customers.create({"name":
@@ -786,28 +788,68 @@ installation's `definer` and `agent_key` name it. `QuantityMode`,
 
 Billing renders catalog templates, such as `ai_credits_starter`: prepaid AI
 credits over token meters priced per model, with a free plan, a per-seat plan
-and an agents add-on. A render is
-an ordinary catalog document; import it with `mode` `create_only`, which adds
-what the catalog lacks and reports everything else as a conflict, so a
-template never changes what you have.
+and an agents add-on. Import one by reference: name the template, its version
+and its parameters, and billing renders it and imports what it rendered, so the
+document never passes through your code. `mode` `create_only` adds what the
+catalog lacks and reports everything else as a conflict, so a template never
+changes what you have.
 
 ```python
 for template in client.billing.catalog.templates.list():
     print(template["key"], template["version"], [p["key"] for p in template["parameters"]])
 
-rendered = client.billing.catalog.templates.render("ai_credits_starter", {
-    "parameters": {"key_prefix": "acme", "agent_price": "25"},   # each one left out at its default
-})
-plan = client.billing.catalog.import_({"document": rendered["document"], "mode": "create_only"})  # a dry run
-client.billing.catalog.import_({"document": rendered["document"], "mode": "create_only", "dry_run": False})
+template = {"key": "ai_credits_starter", "parameters": {"key_prefix": "acme", "agent_price": "25"}}
+plan = client.billing.catalog.import_({"template": template, "mode": "create_only"})  # a dry run, the latest version
+# plan["template"] echoes the version billing rendered and every parameter, defaults resolved.
+if not plan["conflicts"]:
+    client.billing.catalog.import_({
+        "template": {**template, "version": plan["template"]["version"]},
+        "mode": "create_only",
+        "dry_run": False,
+    })
 ```
 
-`render(template)` with no body renders the latest version at its defaults;
-`version` picks another of `template["versions"]`. An unknown template is
-`NotFoundError` (`template_not_found`); a parameter out of its bounds is
+An apply that is not a dry run must name `template["version"]`, so what the
+dry run planned is what applies, whatever billing release comes between. Each
+parameter left out takes its default.
+
+Billing records every applied import of a template, and
+`templates.list_imports(key)` lists them, newest first, each with the
+parameters it was rendered with. To update to a newer version, apply it with
+the newest record's parameters for your key prefix: defaults in place of your
+own markup or credit price would reprice every model.
+
+```python
+previous = next(
+    r for r in client.billing.catalog.templates.list_imports("ai_credits_starter") if r["key_prefix"] == "acme"
+)
+update = {"key": "ai_credits_starter", "parameters": previous["parameters"]}
+plan = client.billing.catalog.import_({"template": update})  # mode apply, a dry run of the latest version
+client.billing.catalog.import_({"template": {**update, "version": plan["template"]["version"]}, "dry_run": False})
+```
+
+`templates.get_version(key, version)` reads one version's parameters, the
+latest or an older one: a render or an import naming an older version takes
+that version's parameters and refuses any other. A released version is never
+removed, but applying an older one is no rollback: it only appends its prices
+from `effective_at`, and models a newer version added stay.
+
+`effective_at` is when changed rates start, now when left out. One that would
+leave a rate series unpriced, for a template any `effective_at` before the
+first of its version's month on a rate card priced earlier, raises
+`EffectiveAtBeforeRatesError` (`422 effective_at_before_rates`), on a dry run
+too. A future `effective_at` schedules the change: until then, a model new in
+the version is priced at the rate card's default rate.
+
+`templates.render(key, body)` still answers the document, headed by
+`"template": {"key", "version", "parameters"}`, to read or edit before
+importing it as `document`; with no body it renders the latest version at its
+defaults. An unknown template or version is `NotFoundError`
+(`template_not_found`); a parameter out of its bounds is
 `UnprocessableEntityError` (`template_parameters_invalid`), with one `details`
-entry per parameter. Meter LLM calls against a render with the same prefix:
-`bind(preset="ai_credits_starter", key_prefix="acme")`.
+entry per parameter. The async client is the same with `await` and
+`async for`. Meter LLM calls against a catalog rendered with a key prefix with
+the same prefix: `bind(preset="ai_credits_starter", key_prefix="acme")`.
 
 ### The platform API
 

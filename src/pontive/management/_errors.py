@@ -253,6 +253,27 @@ def _whole(text: object) -> int | None:
         return None
 
 
+# --- the catalog import (pontive-spec 34, Catalog templates) -------------------------
+
+
+class EffectiveAtBeforeRatesError(UnprocessableEntityError):
+    """
+    422 ``effective_at_before_rates``: the catalog import's ``effective_at``
+    would end a rate series on a rate card the instance has while the
+    document's first rate of that series starts later, leaving the series
+    unpriced in between. For a template that is any ``effective_at`` before the
+    first of its version's month on a card priced earlier. :attr:`param` is
+    ``effective_at``, and the message names the earliest ``effective_at`` that
+    leaves no gap. Refused on a dry run too; a ``create_only`` import is never
+    refused so::
+
+        try:
+            client.billing.catalog.import_({"template": template, "effective_at": "2026-11-20T00:00:00Z"})
+        except pontive.management.EffectiveAtBeforeRatesError as err:
+            ...  # str(err) ends "use an effective_at at or after 2026-12-01T00:00:00Z"
+    """
+
+
 class AuthorizationUnavailableError(InternalServerError):
     """
     503 ``authorization_unavailable``: a decision's authorization half got no
@@ -309,6 +330,8 @@ _CODE: dict[str, tuple[int, type[APIError]]] = {
     "consume_busy": (429, ConsumeBusyError),
     # Installed-agent limits.
     "installed_agent_limit_reached": (409, InstalledAgentLimitReachedError),
+    # The catalog import.
+    "effective_at_before_rates": (422, EffectiveAtBeforeRatesError),
     # Decisions.
     "authorization_unavailable": (503, AuthorizationUnavailableError),
     "entitlement_unavailable": (503, EntitlementUnavailableError),

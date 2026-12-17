@@ -1,7 +1,8 @@
 """
 Agents priced and capped by how many are installed (pontive-spec 57 §6.1 to §6.7), and the catalog
-templates (57 §7.2): the installed-agent limit's refusal, the filter both count by, and the
-generated routes, sync and async.
+templates (57 §7.2, pontive-spec 34 Catalog templates): the installed-agent limit's refusal, the
+filter both count by, the generated routes, sync and async, and an import by template reference
+with its version read, its imports and effective_at_before_rates.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import pytest
 from pontive.management import (
     AsyncPontive,
     ConflictError,
+    EffectiveAtBeforeRatesError,
     InstalledAgentLimitReachedError,
     Pontive,
     UnprocessableEntityError,
@@ -217,4 +219,183 @@ async def test_async_templates_and_agent_limits() -> None:
     with pytest.raises(InstalledAgentLimitReachedError) as caught:
         await client.organizations.create_agent_installation("org_acme", {"agent_id": "agt_research"})
     assert caught.value.limit == 3
+    await client.close()
+
+
+PARAMETERS = {"key_prefix": "acme", "currency": "EUR", "markup": "0.3", "credit_price": "0.01"}
+
+
+def plan(dry_run: bool) -> dict[str, Any]:
+    """A catalog_import_plan by reference: the template echoed with its version and every parameter."""
+    return {
+        "object": "catalog_import_plan",
+        "dry_run": dry_run,
+        "effective_at": "2026-12-17T00:00:00Z",
+        "created": [{"kind": "product", "key": "acme_llm_tokens", "fields": []}],
+        "changed": [],
+        "unchanged": [],
+        "absent": [],
+        "conflicts": [],
+        "template": {"key": "ai_credits_starter", "version": "2026-12", "parameters": PARAMETERS},
+    }
+
+
+def record(version: str, key_prefix: str | None, markup: str) -> dict[str, Any]:
+    """One of billing's records of an applied template import."""
+    return {
+        "object": "catalog_template_import",
+        "key": "ai_credits_starter",
+        "version": version,
+        "parameters": {**PARAMETERS, "key_prefix": key_prefix or "", "markup": markup},
+        "key_prefix": key_prefix,
+        "mode": "apply",
+        "source": "template",
+        "effective_at": f"{version}-01T00:00:00Z",
+        "created_at": f"{version}-01T00:00:00Z",
+        "actor": {"type": "user", "id": "user_1"},
+    }
+
+
+#: Two pages of records, newest first.
+RECORDS = [
+    [record("2026-11", "beta", "0.5"), record("2026-11", "acme", "0.45")],
+    [record("2026-10", "acme", "0.2")],
+]
+
+
+def by_reference(request: httpx.Request) -> httpx.Response:
+    if "/versions/" in request.url.path:
+        return httpx.Response(
+            200,
+            json={
+                "object": "catalog_template_version",
+                "key": "ai_credits_starter",
+                "version": "2026-11",
+                "name": "AI credits starter",
+                "description": "",
+                "parameters": TEMPLATE["parameters"],
+            },
+        )
+    if request.url.path.endswith("/imports"):
+        page = int(request.url.params.get("page", "1"))
+        return httpx.Response(
+            200,
+            json={"object": "list", "data": RECORDS[page - 1], "pagination": {"page": page, "total_pages": 2}},
+        )
+    body = json.loads(request.content)
+    return httpx.Response(200, json=plan(body.get("dry_run") is not False))
+
+
+def test_an_import_by_reference_dry_runs_then_applies_the_echoed_version() -> None:
+    client, calls = sync(by_reference)
+    template: t.CatalogTemplateReferenceInput = {
+        "key": "ai_credits_starter",
+        "parameters": {"key_prefix": "acme", "currency": "EUR"},
+    }
+    dry = client.billing.catalog.import_({"template": template, "mode": "create_only"})  # the latest version
+    assert dry["template"] == {"key": "ai_credits_starter", "version": "2026-12", "parameters": PARAMETERS}
+    assert dry["template"] is not None
+    applied = client.billing.catalog.import_(
+        {"template": {**template, "version": dry["template"]["version"]}, "mode": "create_only", "dry_run": False}
+    )
+    assert applied["dry_run"] is False
+    assert [(r.method, r.url.path) for r in calls] == [("POST", "/v1/billing/catalog/import")] * 2
+    assert json.loads(calls[0].content) == {
+        "template": {"key": "ai_credits_starter", "parameters": {"key_prefix": "acme", "currency": "EUR"}},
+        "mode": "create_only",
+    }
+    assert json.loads(calls[1].content) == {
+        "template": {
+            "key": "ai_credits_starter",
+            "parameters": {"key_prefix": "acme", "currency": "EUR"},
+            "version": "2026-12",
+        },
+        "mode": "create_only",
+        "dry_run": False,
+    }
+
+
+def test_an_update_reuses_the_newest_import_for_its_key_prefix() -> None:
+    client, calls = sync(by_reference)
+    version = client.billing.catalog.templates.get_version("ai_credits_starter", "2026-11")
+    assert version["object"] == "catalog_template_version"
+    assert [p["key"] for p in version["parameters"]] == ["key_prefix", "agent_price"]
+
+    # Newest first: the first record under the key prefix holds the vendor's own parameters.
+    previous = next(
+        r
+        for r in client.billing.catalog.templates.list_imports("ai_credits_starter", limit=2)
+        if r["key_prefix"] == "acme"
+    )
+    assert (previous["version"], previous["parameters"]["markup"]) == ("2026-11", "0.45")
+
+    update: t.CatalogTemplateReferenceInput = {"key": "ai_credits_starter", "parameters": previous["parameters"]}
+    dry = client.billing.catalog.import_({"template": update})  # mode apply, a dry run of the latest version
+    assert dry["template"] is not None
+    client.billing.catalog.import_({"template": {**update, "version": dry["template"]["version"]}, "dry_run": False})
+
+    assert [(r.method, r.url.path, dict(r.url.params)) for r in calls] == [
+        ("GET", "/v1/billing/catalog/templates/ai_credits_starter/versions/2026-11", {}),
+        ("GET", "/v1/billing/catalog/templates/ai_credits_starter/imports", {"limit": "2"}),
+        ("POST", "/v1/billing/catalog/import", {}),
+        ("POST", "/v1/billing/catalog/import", {}),
+    ]
+    assert json.loads(calls[3].content) == {
+        "template": {"key": "ai_credits_starter", "parameters": previous["parameters"], "version": "2026-12"},
+        "dry_run": False,
+    }
+
+
+GAP = (
+    "2026-11-20T00:00:00Z is earlier than the document's rates the import would append: rate card acme_ai_usd, "
+    "product acme_llm_tokens, from 2026-12-01T00:00:00Z. The rates in force would end at effective_at and nothing "
+    "would price those series until the document's start; use an effective_at at or after 2026-12-01T00:00:00Z"
+)
+
+#: billing-svc's refusal as management-api renders it.
+TOO_EARLY = {
+    "error": {
+        "type": "validation_error",
+        "code": "effective_at_before_rates",
+        "param": "effective_at",
+        "message": f"effective_at: {GAP}",
+        "details": [{"field": "effective_at", "message": GAP}],
+    }
+}
+
+
+def test_an_effective_at_that_leaves_rates_unpriced_is_its_own_error() -> None:
+    client, _ = sync(lambda r: httpx.Response(422, json=TOO_EARLY))
+    with pytest.raises(EffectiveAtBeforeRatesError) as caught:
+        client.billing.catalog.import_(
+            {
+                "template": {"key": "ai_credits_starter", "version": "2026-12", "parameters": {}},
+                "effective_at": "2026-11-20T00:00:00Z",
+            }
+        )
+    err = caught.value
+    assert isinstance(err, UnprocessableEntityError)
+    assert (err.status, err.code, err.param) == (422, "effective_at_before_rates", "effective_at")
+    assert "at or after 2026-12-01T00:00:00Z" in str(err)
+
+    # The code takes its class only at the status it is documented at.
+    client, _ = sync(lambda r: httpx.Response(409, json=TOO_EARLY))
+    with pytest.raises(ConflictError) as other:
+        client.billing.catalog.import_({"document": {}})
+    assert not isinstance(other.value, EffectiveAtBeforeRatesError)
+
+
+async def test_async_import_by_reference_and_its_imports() -> None:
+    client = AsyncPontive(
+        secret_key=KEY,
+        management_url=API,
+        env={},
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(by_reference)),
+    )
+    version = await client.billing.catalog.templates.get_version("ai_credits_starter", "2026-11")
+    assert version["version"] == "2026-11"
+    prefixes = [r["key_prefix"] async for r in client.billing.catalog.templates.list_imports("ai_credits_starter")]
+    assert prefixes == ["beta", "acme", "acme"]
+    dry = await client.billing.catalog.import_({"template": {"key": "ai_credits_starter", "parameters": PARAMETERS}})
+    assert dry["template"] is not None and dry["template"]["version"] == "2026-12"
     await client.close()
