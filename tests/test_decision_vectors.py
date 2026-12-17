@@ -240,11 +240,11 @@ def _isolated() -> Any:
 
 
 def test_the_file_is_the_shared_one() -> None:
-    # Byte for byte pontive-go's decisions/testdata/decision-vectors.json at pontivehq/pontive-go 457e336.
+    # Byte for byte pontive-go's decisions/testdata/decision-vectors.json at pontivehq/pontive-go 2614e53.
     import hashlib
 
     assert hashlib.sha256(FILE.read_bytes()).hexdigest() == (
-        "3a920ae7f7ed75aba84dfbfd6e1d7c2de97f2296f9a920e7a33eba82a2457e7a"
+        "78d048922891924d50c4e94a5ff0bd6a0c118b8bcc87c6d231195367a2700598"
     )
     assert set(SHARED["kinds"]) == set(KINDS)
     assert {v["call"] for v in VECTORS} == {"require_and_consume", "require_and_hold", "mcp_tool_call"}

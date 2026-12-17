@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,9 @@ from pontive.mcp import (
 from tests.issuer import ISSUER, MockIssuer
 
 MCP = "https://mcp.acme.test/mcp"
+#: A paid call's transaction id on the session "s81" without an idempotency_key, before ":{request id}"
+#: (pontive-spec 56 §6.2): the first 32 hex characters of the SHA-256 of the session id.
+S81 = hashlib.sha256(b"s81").hexdigest()[:32]
 
 
 def make_rs(issuer: MockIssuer) -> ResourceServer:
@@ -281,7 +285,7 @@ class TestToolDecisions:
         (body,) = api.bodies("/v1/decisions")
         assert (body["mode"], body["transaction_id"], body["feature"], body["quantity"]) == (
             "consume",
-            "s81:17",
+            f"{S81}:17",
             "ai_credits",
             "12",
         )
@@ -393,8 +397,8 @@ class TestToolDecisions:
         assert api.to("/v1/entitlements/holds/hold_1/release") == []
         assert api.to("/v1/entitlements/holds/hold_2/release") == []
         assert [r.getMessage() for r in caplog.records if "reported no usage" in r.getMessage()] == [
-            "[pontive] the tool 'summarize' reported no usage; the hold of transaction s81:17 is settled at its"
-            " held lines",
+            f"[pontive] the tool 'summarize' reported no usage; the hold of transaction {S81}:17 is settled"
+            " at its held lines",
         ] * 2
 
     async def test_a_held_tool_that_raises_or_returns_an_error_is_released(self, issuer: MockIssuer) -> None:
@@ -505,7 +509,8 @@ class TestToolDecisions:
         assert (first["transaction_id"], first["call_digest"]) == ("idem_7", call_digest("pay_invoice", sent))
         assert first["approval"]["details_digest"] == details_digest(sent)
         bound = {"invoice_id": "inv_42", "amount": 12}
-        assert (second["transaction_id"], second["call_digest"]) == ("s81:17", call_digest("pay_invoice", bound))
+        # pontive-spec 56 §6.2: the session id's hash and the call's JSON-RPC id.
+        assert (second["transaction_id"], second["call_digest"]) == (f"{S81}:17", call_digest("pay_invoice", bound))
 
     @pytest.mark.parametrize(
         ("code", "why"),

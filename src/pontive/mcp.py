@@ -58,16 +58,19 @@ result, releases its hold.
 
 The call a decision pays for is the tool's name and its arguments as sent,
 whose digest it sends as ``call_digest``. The transaction id is the map's,
-else the call's ``idempotency_key`` argument when it is a string, else the
-MCP session id and the request id, stable across the transport's retries of
-one call (pontive-spec 56 §6.2, 58 §12 finding 3). A stateless server has no
-session id, so there a call with neither is a tool error asking for an
-``idempotency_key``: declare one, a string, in a paid tool's input schema. A
-key billing will not replay, another call's or one replayed too late or too
-often, is a tool error saying the call was not run and needs a new key. An
-approval asks the client to open the approval page, as :func:`require_tool`
-does; a refusal is the tool's error, naming the reason and never the
-explanation.
+else the call's ``idempotency_key`` argument when it is a string, else
+``{h}:{id}``, ``h`` the first 32 lowercase hex characters of the SHA-256 of
+the ``Mcp-Session-Id`` and ``id`` the request id, stable across the
+transport's retries of one call (pontive-spec 56 §6.2, 58 §12 finding 3;
+:func:`~pontive.management.session_transaction_id`). The session id is hashed
+whatever its length, since MCP bounds none and a transaction id holds at most
+128 characters. A stateless server has no session id, so there a call with
+neither is a tool error asking for an ``idempotency_key``: declare one, a
+string, in a paid tool's input schema. A key billing will not replay, another
+call's or one replayed too late or too often, is a tool error saying the call
+was not run and needs a new key. An approval asks the client to open the
+approval page, as :func:`require_tool` does; a refusal is the tool's error,
+naming the reason and never the explanation.
 
 **Approval gates.** A tool whose scope is in the token's ``approval_scopes``
 needs a person's approval. :func:`require_tool` makes the action check; while
@@ -524,11 +527,12 @@ class ToolDecisions:
     digest it sends as ``call_digest``, and a one-call approval is bound to
     those arguments. Its transaction id is the map's ``transaction_id``, else
     the call's ``idempotency_key`` argument when it is a string, else the MCP
-    session id and the request id; a stateless call with none of them is not
-    run, and its tool error asks for an ``idempotency_key``. Declare
-    ``idempotency_key: str | None = None`` in a paid tool's signature, so its
-    input schema offers the argument. The map's functions get the arguments
-    the tool is called with.
+    session id's hash and the request id
+    (:func:`~pontive.management.session_transaction_id`); a stateless call
+    with none of them is not run, and its tool error asks for an
+    ``idempotency_key``. Declare ``idempotency_key: str | None = None`` in a
+    paid tool's signature, so its input schema offers the argument. The map's
+    functions get the arguments the tool is called with.
     """
 
     def __init__(self, decisions: AsyncDecisions, tools: Mapping[str, ToolDecision]) -> None:

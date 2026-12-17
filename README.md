@@ -600,7 +600,12 @@ call is the tool's name and its arguments as the client sent them, which are
 also the approved details; mcp 1 keeps no copy of them, so there the
 arguments the tool is called with stand in. The transaction id is the map's
 `transaction_id` when it gives one, else the call's `idempotency_key`
-argument when it is a string, else the MCP session id and the request id. A
+argument when it is a string, else `{h}:{id}`, `h` the first 32 lowercase hex
+characters of the SHA-256 of the `Mcp-Session-Id` and `id` the call's
+JSON-RPC id, a string's value or a number as sent:
+`session_transaction_id(session_id, request_id)` in `pontive.management`. The
+session id is hashed whatever its length, since MCP bounds none and a
+transaction id holds at most 128 characters: agentgateway's run to 228. A
 stateless server has no session id, so declare `idempotency_key: str | None
 = None` on each paid tool: a call with neither is not run, and its error
 asks for one. An approval asks the client to open the approval page, as

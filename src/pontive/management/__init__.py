@@ -12,7 +12,8 @@ usage sent in batches. So are ``client.decisions.require_and_consume`` and
 ``require_and_hold``, beside the generated ``decide``: a paid call's
 authorization and its consume, or its hold, in one request, bound to the
 :class:`DecisionCall` it pays for. :func:`tool_transaction_id` is a paid MCP
-tool call's transaction id.
+tool call's transaction id, and :func:`session_transaction_id` its fallback
+from the MCP session id's hash and the JSON-RPC request id.
 :func:`actor_limit_reached` reads the actor limit that refused off any check
 or consume, and :func:`metered_limit` a metered feature's limit. A
 transaction id billing will not replay raises
@@ -47,6 +48,7 @@ from ._decisions import (
     SettleErrorHandler,
     SettleLine,
     decision_response,
+    session_transaction_id,
     tool_transaction_id,
 )
 from ._errors import (
@@ -166,6 +168,7 @@ __all__ = [
     "decision_response",
     "metered_limit",
     "secret_key_region",
+    "session_transaction_id",
     "token_attribution",
     "tool_transaction_id",
 ]

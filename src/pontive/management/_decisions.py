@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import hashlib
 import heapq
 import itertools
 import json
@@ -210,10 +211,10 @@ def tool_transaction_id(
     A paid MCP tool call's transaction id, in the order pontive-spec 56 §6.2
     and 58 D7 decide: ``mapped``, the tool map's, when it is not empty; else
     the call's ``idempotency_key`` argument when it is a string that is not
-    empty, any other value read as none; else the MCP session id and the
-    JSON-RPC request id, ``"{session}:{id}"``, stable across the transport's
-    retries of one call. A stateless server, as MCP 2026-07-28 is served, has
-    no session id, so a call with neither of the first two raises
+    empty, any other value read as none; else :func:`session_transaction_id`,
+    from the MCP session id and the JSON-RPC request id, stable across the
+    transport's retries of one call. A stateless server, as MCP 2026-07-28 is
+    served, has no session id, so a call with neither of the first two raises
     :class:`~pontive.TransactionIdRequiredError`, and is not run.
     """
     if isinstance(mapped, str) and mapped:
@@ -221,12 +222,35 @@ def tool_transaction_id(
     key = arguments.get(IDEMPOTENCY_KEY_ARGUMENT) if isinstance(arguments, Mapping) else None
     if isinstance(key, str) and key:
         return key
-    if session_id and request_id is not None and not isinstance(request_id, bool):
-        return f"{session_id}:{request_id}"
-    raise TransactionIdRequiredError(
-        "pontive: the tool's map gives no transaction id, the call has no idempotency_key argument, and there is"
-        " no MCP session"
-    )
+    try:
+        return session_transaction_id(session_id, request_id)
+    except TransactionIdRequiredError:
+        raise TransactionIdRequiredError(
+            "pontive: the tool's map gives no transaction id, the call has no idempotency_key argument, and there is"
+            " no MCP session id and JSON-RPC request id"
+        ) from None
+
+
+def session_transaction_id(session_id: str | None, request_id: str | int | None) -> str:
+    """
+    A paid MCP tool call's transaction id when neither the tool's map nor the
+    call's ``idempotency_key`` argument gives one (pontive-spec 56 §6.2, 58
+    D7): ``"{h}:{id}"``, ``h`` the first 32 lowercase hex characters of the
+    SHA-256 of the MCP session id's bytes, and ``id`` the JSON-RPC request id,
+    a string's value or a number as sent. MCP bounds no session id,
+    agentgateway's run to 228 characters, and a transaction id holds at most
+    128, so the session id is hashed whatever its length. The same call on the
+    same session is the same id on every retry, in every Pontive SDK and in
+    Pontive Tollgate.
+
+    No session id, as on a stateless server, or no request id, which a
+    JSON-RPC ``null`` is too, raises :class:`~pontive.TransactionIdRequiredError`.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        raise TransactionIdRequiredError("pontive: there is no MCP session id")
+    if request_id is None or isinstance(request_id, bool):
+        raise TransactionIdRequiredError("pontive: the call has no JSON-RPC request id")
+    return f"{hashlib.sha256(session_id.encode()).hexdigest()[:32]}:{request_id}"
 
 
 def _need(value: object, what: str) -> str:

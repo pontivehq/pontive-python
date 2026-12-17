@@ -6,6 +6,7 @@ Decisions for a paid call: ``client.decisions.require_and_consume`` and
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 from collections.abc import Callable, Iterator
@@ -49,6 +50,7 @@ from pontive.management import (
     _decisions,
     _usage,
     decision_response,
+    session_transaction_id,
     tool_transaction_id,
 )
 from pontive.management._generated.namespaces import Decisions as GeneratedDecisions
@@ -469,16 +471,72 @@ def test_a_transaction_id_billing_will_not_replay_is_422(
 
 def test_a_paid_tool_calls_transaction_id() -> None:
     args = {"idempotency_key": "idem_7", "invoice_id": "inv_1"}
-    # The map's wins, then the argument, then the session and request id.
+    s81 = "add25a570d4811bffcf02b652dc73fd8"  # SHA-256 of "s81", its first 32 hex characters
+    # The map's wins, then the argument, then the session id's hash and the request id.
     assert tool_transaction_id("txn_map", args, "s81", 17) == "txn_map"
     assert tool_transaction_id("", args, "s81", 17) == "idem_7"
-    assert tool_transaction_id(None, {"idempotency_key": 7}, "s81", 17) == "s81:17"
-    assert tool_transaction_id(None, {"idempotency_key": ""}, "s81", "r-9") == "s81:r-9"
-    assert tool_transaction_id(None, None, "s81", 0) == "s81:0"
+    assert tool_transaction_id(None, {"idempotency_key": 7}, "s81", 17) == f"{s81}:17"
+    assert tool_transaction_id(None, {"idempotency_key": ""}, "s81", "r-9") == f"{s81}:r-9"
+    assert tool_transaction_id(None, None, "s81", 0) == f"{s81}:0"
     for session, request_id in ((None, 17), ("", 17), ("s81", None), ("s81", True)):
-        with pytest.raises(TransactionIdRequiredError):
+        with pytest.raises(TransactionIdRequiredError, match="no idempotency_key argument"):
             tool_transaction_id(None, {"idempotency_key": None}, session, request_id)
     assert IDEMPOTENCY_KEY_ARGUMENT == "idempotency_key"
+
+
+#: A session id as long as agentgateway's, the decision vectors' own.
+LONG_SESSION = (
+    "UnJfiZ2k1AoBhv1y3cY2aX2AkwHa7exQCXHkqk4Kms3u7jbQmYcEcJnQvXbQ0TqBshg3QMsAd7cwbt_kOSeUJCcbvqeORkgIbJYl-j21J07"
+    "VxlPK2u1OBbCSXzKgtzSzT4dwD4yT819lnCuWD-ZqD3HUBhiTs4MhH-fB7w3atqlDZ5ahx9z0A6WAaTM6FOA1_sXMgQW2qQnSVZxU4Ng8EN"
+    "bWF-oj0woeArgN"
+)
+
+
+@pytest.mark.parametrize(
+    ("session", "request_id", "want"),
+    [
+        pytest.param("s81Hq2", 17, "923eea59b0961ff10b5218f5cebc54a2:17", id="a number id"),
+        pytest.param("s81Hq2", "c-18", "923eea59b0961ff10b5218f5cebc54a2:c-18", id="a string id, its value"),
+        pytest.param(
+            "s81Hq2",
+            json.loads('"c\\u002d18"'),
+            "923eea59b0961ff10b5218f5cebc54a2:c-18",
+            id="a string id with an escape, its value",
+        ),
+        pytest.param("s81Hq2", "a:b", "923eea59b0961ff10b5218f5cebc54a2:a:b", id="a string id holding a colon"),
+        pytest.param("s81Hq2", 0, "923eea59b0961ff10b5218f5cebc54a2:0", id="a zero id"),
+        pytest.param("s1", 7, "e8bc163c82eee18733288c7d4ac636db:7", id="a short session id is hashed too"),
+        pytest.param(LONG_SESSION, 17, "242194db950d82097357cf033f91d0cf:17", id="a 228-character session id"),
+    ],
+)
+def test_session_transaction_id(session: str, request_id: str | int, want: str) -> None:
+    # pontive-spec 56 §6.2: "{h}:{id}", h the first 32 lowercase hex characters of the SHA-256 of the
+    # session id, whatever its length, so agentgateway's 228-character session ids fit the 128 characters
+    # a transaction id may hold.
+    got = session_transaction_id(session, request_id)
+    assert got == want
+    h = got.split(":", 1)[0]
+    assert len(h) == 32 and h == h.lower() and h == hashlib.sha256(session.encode()).hexdigest()[:32]
+
+
+def test_a_long_session_ids_transaction_id_fits() -> None:
+    assert len(LONG_SESSION) == 228
+    assert len(session_transaction_id(LONG_SESSION, 17)) == 35
+
+
+@pytest.mark.parametrize(
+    ("session", "request_id", "why"),
+    [
+        pytest.param(None, 17, "no MCP session id", id="no session id"),
+        pytest.param("", 17, "no MCP session id", id="an empty session id"),
+        pytest.param("s81Hq2", None, "no JSON-RPC request id", id="no request id, or a null one"),
+        pytest.param("s81Hq2", json.loads("null"), "no JSON-RPC request id", id="a null request id"),
+        pytest.param("s81Hq2", True, "no JSON-RPC request id", id="a boolean is no request id"),
+    ],
+)
+def test_session_transaction_id_refuses(session: str | None, request_id: str | int | None, why: str) -> None:
+    with pytest.raises(TransactionIdRequiredError, match=why):
+        session_transaction_id(session, request_id)
 
 
 def test_a_transaction_id_is_never_made_up(api: FakeAuthz) -> None:
