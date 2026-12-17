@@ -131,7 +131,14 @@ scopes: pass the dashboard's scopes with their `tools`
 or `metadata_fetch=MetadataFetch(api_id=..., credential=..., management_url=...)`
 to read them, and the metadata, from Pontive. `rs.authorize_tool(principal, name, arguments)`
 is the same check without the MCP context, and `rs.authorize_tool_calls(principal, body)`
-checks every `tools/call` in a JSON-RPC body before the transport sees it.
+checks every `tools/call` in a JSON-RPC body before the transport sees it. Give
+it the body as received, bytes or str, and pass the transport those same bytes:
+it reads them as the MCP SDK does. A body it cannot read, or one JSON readers
+read differently, raises `JSONRPCBodyError`, whose `to_response()` is the `400`
+with a JSON-RPC error: `-32700` for no JSON-RPC message, `-32600` for a member
+such as `method` or `name` named twice or in another case, data after the
+message, or bytes that are not UTF-8. Such a body could get the gate to check
+one tool while the server runs another, so it is refused, never passed on.
 
 ## Sessions for a web app
 

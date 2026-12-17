@@ -14,6 +14,7 @@ from pontive import (
     ApprovalUnavailableError,
     BearerError,
     ClientCredentials,
+    JSONRPCBodyError,
     MetadataFetch,
     ResourceServer,
     ThirdPartyClient,
@@ -461,10 +462,77 @@ class TestToolScopes:
     async def test_authorize_tool_calls(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer, scopes=self.SCOPES)
         p = rs.verify_token(issuer.access_token(scope="files:read"))
-        rs.authorize_tool_calls(p, {"method": "tools/list"})
-        await rs.aauthorize_tool_calls(p, [{"method": "tools/call", "params": {"name": "read_file"}}, "junk"])
+        rs.authorize_tool_calls(p, b'{"method": "tools/list"}')
+        await rs.aauthorize_tool_calls(p, '[{"method": "tools/call", "params": {"name": "read_file"}}, "junk"]')
+        # A call whose name is not a string is the MCP server's to refuse.
+        rs.authorize_tool_calls(p, b'{"method": "tools/call", "params": {"name": 7}}')
         with pytest.raises(BearerError):
-            await rs.aauthorize_tool_calls(p, [{"method": "tools/call", "params": {"name": "write_file"}}])
+            await rs.aauthorize_tool_calls(p, b'[{"method": "tools/call", "params": {"name": "write_file"}}]')
+        with pytest.raises(BearerError):
+            rs.authorize_tool_calls(p, bytearray(b' {"method": "tools/call", "params": {"name": "write_file"}}\n'))
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # A member the gate reads, named twice: the MCP SDK reads the last, another reader the first.
+            b'{"method": "tools/call", "params": {"name": "read_file", "name": "write_file"}}',
+            b'{"method": "tools/list", "method": "tools/call", "params": {"name": "write_file"}}',
+            b'{"method": "tools/call", "params": {"name": "read_file"}, "params": {"name": "write_file"}}',
+            b'{"id": 1, "id": 2, "method": "tools/call", "params": {"name": "read_file"}}',
+            b'{"method": "tools/call", "params": {"name": "read_file", "arguments": {}, "arguments": {"a": 1}}}',
+            b'{"method": "tools/call", "params": {"name": "read_file", "requestState": "a", "requestState": "b"}}',
+            # In another case, which a reader matching names in any case takes for the member.
+            b'{"Method": "tools/call", "params": {"name": "write_file"}}',
+            b'{"method": "tools/call", "params": {"name": "read_file", "NAME": "write_file"}}',
+            b'{"method": "tools/list", "param\\u017f": {"name": "write_file"}}',
+            b'{"method": "tools/call", "PARAMS": {"name": "write_file"}, "params": {"name": "read_file"}}',
+            # A member named twice in the arguments, whose digest an approval is bound to.
+            b'{"method": "tools/call", "params": {"name": "read_file", "arguments": {"p": [{"a": 1, "a": 2}]}}}',
+            # Data after the message, which a reader decoding the first value ignores.
+            b'{"method": "tools/call", "params": {"name": "read_file"}} {"method": "tools/call", "params": {"name": "write_file"}}',
+            b'{"method": "tools/call", "params": {"name": "read_file"}}]',
+            # Bytes that are not UTF-8.
+            b'{"method": "tools/call", "params": {"name": "read_file\xff"}}',
+            b"\xff\xfe{\x00}\x00",
+            # The same in a batch.
+            b'[{"method": "tools/list"}, {"method": "tools/call", "params": {"name": "read_file", "name": "write_file"}}]',
+        ],
+    )
+    async def test_a_body_json_readers_read_differently_is_refused(self, issuer: MockIssuer, body: bytes) -> None:
+        rs = make_rs(issuer, scopes=self.SCOPES)
+        p = rs.verify_token(issuer.access_token(scope="files:read"))
+        with pytest.raises(JSONRPCBodyError) as err:
+            rs.authorize_tool_calls(p, body)
+        assert (err.value.code, err.value.ambiguous) == (-32600, True)
+        with pytest.raises(JSONRPCBodyError):
+            await rs.aauthorize_tool_calls(p, body)
+        answer = err.value.to_response()
+        assert answer.status == 400
+        assert answer.json() == {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: the body can be read more than one way"},
+        }
+
+    @pytest.mark.parametrize("body", [b"", b"  ", b"{", b"null", b'"tools/call"', b"7", b"{'method': 1}"])
+    def test_a_body_that_is_no_json_rpc_message_is_refused(self, issuer: MockIssuer, body: bytes) -> None:
+        rs = make_rs(issuer, scopes=self.SCOPES)
+        p = rs.verify_token(issuer.access_token(scope="files:read"))
+        with pytest.raises(JSONRPCBodyError) as err:
+            rs.authorize_tool_calls(p, body)
+        assert (err.value.code, err.value.ambiguous) == (-32700, False)
+        assert err.value.to_response().json()["error"] == {
+            "code": -32700,
+            "message": "Parse error: the body is not a JSON-RPC message or batch",
+        }
+
+    def test_a_message_parsed_already_is_refused(self, issuer: MockIssuer) -> None:
+        rs = make_rs(issuer, scopes=self.SCOPES)
+        p = rs.verify_token(issuer.access_token(scope="files:read"))
+        parsed: Any
+        for parsed in ({"method": "tools/call", "params": {"name": "write_file"}}, [], None):
+            with pytest.raises(TypeError, match="as received"):
+                rs.authorize_tool_calls(p, parsed)
 
     def test_fetched_tools_and_last_good(self, issuer: MockIssuer, clock: Clock) -> None:
         state = {"fail": False, "calls": 0}
@@ -686,7 +754,7 @@ class TestToolGates:
             "method": "tools/call",
             "params": {"name": "write_file", "arguments": {"path": "src/app.ts", "content": "hi"}},
         }
-        await rs.aauthorize_tool_calls(p, [message])
+        await rs.aauthorize_tool_calls(p, json.dumps([message]))
         assert pdp.bodies[0]["context"]["approval"]["details_digest"].startswith("sha256:9ce85415")
 
     def test_fetched_api_id_and_titles(self, issuer: MockIssuer) -> None:
@@ -755,9 +823,9 @@ class TestGatesFailClosed:
         with pytest.raises(ApprovalUnavailableError):
             await rs.aauthorize_tool(p, "write_file", {"path": "a"})
         with pytest.raises(ApprovalUnavailableError):
-            rs.authorize_tool_calls(p, call)
+            rs.authorize_tool_calls(p, json.dumps(call).encode())
         with pytest.raises(ApprovalUnavailableError):
-            await rs.aauthorize_tool_calls(p, [call])
+            await rs.aauthorize_tool_calls(p, json.dumps([call]))
 
     def test_a_token_pontive_refuses_is_a_401(self, issuer: MockIssuer) -> None:
         rs = self.make(issuer, _refused(400, {"error": {"code": "invalid_token", "message": "revoked"}}))

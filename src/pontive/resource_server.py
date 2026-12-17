@@ -39,6 +39,7 @@ from .errors import (
     AuthorizationError,
     BearerError,
     ConfigurationError,
+    JSONRPCBodyError,
     PontiveError,
 )
 from .http import AuthResponse, HeadersLike
@@ -936,34 +937,31 @@ class ResourceServer:
             if not allowed:
                 raise self._tool_refused(name)
 
-    @staticmethod
-    def _tool_calls(message: Any) -> list[tuple[str, Mapping[str, Any] | None]]:
-        calls: list[tuple[str, Mapping[str, Any] | None]] = []
-        for m in message if isinstance(message, list) else [message]:
-            if not isinstance(m, dict) or m.get("method") != "tools/call":
-                continue
-            params = m.get("params")
-            # A call without a name is the MCP SDK's to refuse, as invalid params.
-            if isinstance(params, dict) and isinstance(params.get("name"), str):
-                arguments = params.get("arguments")
-                calls.append((params["name"], arguments if isinstance(arguments, dict) else None))
-        return calls
+    def authorize_tool_calls(self, principal: Principal, body: bytes | bytearray | memoryview | str) -> None:
+        """
+        :meth:`authorize_tool` for every ``tools/call`` in an MCP request
+        body, a JSON-RPC message or batch, with its arguments; any other
+        message passes. Run it on the body as received, before the MCP
+        transport sees it, so a refusal is an HTTP ``403`` the client can step
+        up from. A gated tool raises :class:`~pontive.ApprovalRequiredError`
+        here too; gate a tool in one place only, since an action check spends a
+        one-call approval.
 
-    def authorize_tool_calls(self, principal: Principal, message: Any) -> None:
+        The body is read as the MCP SDK reads it, member names exactly, and a
+        body that is no JSON-RPC message, or that JSON readers read
+        differently, raises :class:`~pontive.JSONRPCBodyError`, whose
+        :meth:`~pontive.JSONRPCBodyError.to_response` is the ``400``: a gate
+        must not pass on a body it read another way than the server, or cannot
+        read at all. A message parsed already is refused with ``TypeError``:
+        its parser may have read it another way, and kept no trace of a member
+        named twice.
         """
-        :meth:`authorize_tool` for every ``tools/call`` in a parsed JSON-RPC
-        message or batch, with its arguments; any other message passes. Run it
-        before the MCP transport sees the body, so a refusal is an HTTP ``403``
-        the client can step up from. A gated tool raises
-        :class:`~pontive.ApprovalRequiredError` here too; gate a tool in one
-        place only, since an action check spends a one-call approval.
-        """
-        for name, arguments in self._tool_calls(message):
+        for name, arguments in _tool_calls(body):
             self.authorize_tool(principal, name, arguments)
 
-    async def aauthorize_tool_calls(self, principal: Principal, message: Any) -> None:
+    async def aauthorize_tool_calls(self, principal: Principal, body: bytes | bytearray | memoryview | str) -> None:
         """:meth:`authorize_tool_calls`, async."""
-        for name, arguments in self._tool_calls(message):
+        for name, arguments in _tool_calls(body):
             await self.aauthorize_tool(principal, name, arguments)
 
     # --- well-known routes -------------------------------------------------------
@@ -1075,3 +1073,108 @@ class ResourceServer:
         except Exception as err:
             body = err
         return self._as_response(body, headers)
+
+
+# --- an MCP request body, read as the MCP server reads it (pontive-spec 58 D6) -------------
+
+#: The members of a JSON-RPC message, and of a tools/call's params, the tool gate reads.
+_MESSAGE_MEMBERS = ("id", "method", "params")
+_CALL_MEMBERS = ("name", "arguments", "requestState")
+
+
+class _Object(dict):  # type: ignore[type-arg]
+    """A JSON object as read: its members, and each member's name in the order sent, twice when sent twice."""
+
+    names: list[str]
+
+
+def _object(pairs: list[tuple[str, Any]]) -> _Object:
+    obj = _Object(pairs)
+    obj.names = [name for name, _ in pairs]
+    return obj
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_object)
+
+
+def _ambiguous(reason: str) -> JSONRPCBodyError:
+    return JSONRPCBodyError(JSONRPCBodyError.INVALID_REQUEST, reason)
+
+
+def _members(obj: _Object, names: Sequence[str]) -> None:
+    """Refuses one of ``names`` sent twice, or in another case: readers disagree on which one counts."""
+    seen: set[str] = set()
+    for sent in obj.names:
+        for name in names:
+            if sent.casefold() != name.casefold():
+                continue
+            if sent != name:
+                raise _ambiguous(f'the member "{sent}", which some readers take for "{name}"')
+            if name in seen:
+                raise _ambiguous(f'the member "{name}" is named twice')
+            seen.add(name)
+
+
+def _plain(value: Any) -> Any:
+    """A call's arguments as plain JSON values; a member named twice, at any depth, is refused."""
+    if isinstance(value, _Object):
+        if len(value.names) != len(value):
+            twice = next(n for n in value.names if value.names.count(n) > 1)
+            raise _ambiguous(f'the arguments name the member "{twice}" twice')
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _tool_calls(body: object) -> list[tuple[str, dict[str, Any] | None]]:
+    """
+    The ``tools/call`` requests of an MCP request body, a message or a
+    2025-03-26 batch, as pontive-go's ``ReadMCPMessages`` reads them: each
+    named call's name, and its arguments when they are an object. A call
+    whose name is not a string, or any other message, is the MCP server's to
+    run or refuse. Raises :class:`JSONRPCBodyError` for a body this reader
+    cannot read, or one JSON readers read differently.
+    """
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        try:
+            text = bytes(body).decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise _ambiguous("it is not UTF-8") from err
+    elif isinstance(body, str):
+        text = body
+    else:
+        raise TypeError(
+            "pontive: authorize_tool_calls reads the MCP request body as received, bytes or str: a message another"
+            " reader parsed may not be the one the MCP server runs"
+        )
+    # Trimmed as broadly as any reader might, so that no reader finds a message here this one does not.
+    text = text.strip()
+    try:
+        value, end = _DECODER.raw_decode(text)
+    except (ValueError, RecursionError) as err:
+        raise JSONRPCBodyError(JSONRPCBodyError.PARSE_ERROR, str(err) or type(err).__name__) from None
+    if end != len(text):
+        raise _ambiguous("data follows the message")
+    if isinstance(value, _Object):
+        messages: list[Any] = [value]
+    elif isinstance(value, list):
+        messages = value  # a batch element that is no object is no message an MCP server runs
+    else:
+        raise JSONRPCBodyError(JSONRPCBodyError.PARSE_ERROR, "it is neither an object nor an array")
+    calls: list[tuple[str, dict[str, Any] | None]] = []
+    for message in messages:
+        if not isinstance(message, _Object):
+            continue
+        _members(message, _MESSAGE_MEMBERS)
+        params = message.get("params")
+        if message.get("method") != "tools/call" or not isinstance(params, _Object):
+            continue
+        _members(params, _CALL_MEMBERS)
+        name = params.get("name")
+        # A call whose name is not a string is the MCP server's to refuse, as invalid params.
+        if not isinstance(name, str):
+            continue
+        arguments = params.get("arguments")
+        calls.append((name, _plain(arguments) if isinstance(arguments, _Object) else None))
+    return calls

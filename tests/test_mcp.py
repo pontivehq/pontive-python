@@ -632,3 +632,137 @@ class TestToolDecisions:
 
         with pytest.raises(TypeError, match="AsyncPontive"):
             ToolDecisions(FakeAuthz().sync_client().decisions, {})  # type: ignore[arg-type]
+
+
+# --- the tool gate in front of an MCP server (pontive-spec 58 D6) -------------------------
+
+
+class TestToolGate:
+    """
+    ``authorize_tool_calls`` in an ASGI gate before the MCP SDK's streamable HTTP transport, as a server
+    holds each tools/call to its scopes: the gate must read the call the server runs, or refuse the body.
+    """
+
+    SCOPES: list[Any] = [
+        {"key": "files:read", "tools": [{"name": "read_file"}]},
+        {"key": "files:write", "tools": [{"name": "write_file"}]},
+    ]
+
+    def app(self, issuer: MockIssuer, ran: list[str], gated: bool = True) -> Any:
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        from pontive import BearerError, JSONRPCBodyError
+
+        rs = ResourceServer(issuer=ISSUER, resource=MCP, scopes=self.SCOPES, **issuer.clients())
+        server = MCPServer("files")
+
+        @server.tool()
+        async def read_file(path: str) -> str:
+            ran.append(f"read_file {path}")
+            return "contents"
+
+        @server.tool()
+        async def write_file(path: str) -> str:
+            ran.append(f"write_file {path}")
+            return "written"
+
+        mcp_app = server.streamable_http_app(
+            stateless_http=True,
+            json_response=True,
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        )
+
+        async def gate(scope: Any, receive: Any, send: Any) -> None:
+            if scope["type"] != "http" or scope["method"] != "POST":
+                await mcp_app(scope, receive, send)
+                return
+            body = b""
+            while True:
+                message = await receive()
+                body += message.get("body", b"")
+                if not message.get("more_body"):
+                    break
+            headers = [(k.decode("latin-1"), v.decode("latin-1")) for k, v in scope["headers"]]
+            try:
+                principal = await rs.averify(headers)
+                await rs.aauthorize_tool_calls(principal, body)
+            except (BearerError, JSONRPCBodyError) as err:
+                answer = err.to_response()
+                start = [(k.encode("latin-1"), v.encode("latin-1")) for k, v in answer.headers]
+                await send({"type": "http.response.start", "status": answer.status, "headers": start})
+                await send({"type": "http.response.body", "body": answer.body})
+                return
+            replayed = False
+
+            async def replay() -> Any:
+                nonlocal replayed
+                if replayed:
+                    return await receive()
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            await mcp_app(scope, replay, send)
+
+        return gate if gated else mcp_app
+
+    def post(self, client: Any, issuer: MockIssuer, body: bytes) -> Any:
+        headers = {
+            "authorization": f"Bearer {issuer.access_token(aud=MCP, scope='files:read')}",
+            "accept": "application/json, text/event-stream",
+            "content-type": "application/json",
+            "mcp-protocol-version": "2025-06-18",
+        }
+        return client.post("/mcp", content=body, headers=headers)
+
+    def call(self, *params: str, trailing: str = "") -> bytes:
+        head = '{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {'
+        return (head + ", ".join(params) + "}}" + trailing).encode()
+
+    def test_a_token_for_reading_reads_and_never_writes(self, issuer: MockIssuer) -> None:
+        from starlette.testclient import TestClient
+
+        ran: list[str] = []
+        with TestClient(self.app(issuer, ran), base_url="https://mcp.acme.test") as client:
+            read = self.post(client, issuer, self.call('"name": "read_file"', '"arguments": {"path": "a"}'))
+            assert read.status_code == 200 and read.json()["result"]["isError"] is False
+            write = self.post(client, issuer, self.call('"name": "write_file"', '"arguments": {"path": "a"}'))
+            assert write.status_code == 403 and 'scope="files:write"' in write.headers["www-authenticate"]
+        assert ran == ["read_file a"]
+
+    # Each body the MCP SDK reads as a call to write_file, which a reader of the first value, of the first
+    # member, or of names in any case reads as read_file.
+    AMBIGUOUS = [
+        ('"name": "read_file"', '"name": "write_file"', '"arguments": {"path": "a"}'),
+        ('"NAME": "read_file"', '"name": "write_file"', '"arguments": {"path": "a"}'),
+    ]
+
+    @pytest.mark.parametrize("params", AMBIGUOUS)
+    def test_a_body_the_server_reads_another_way_is_refused(self, issuer: MockIssuer, params: tuple[str, ...]) -> None:
+        from starlette.testclient import TestClient
+
+        body = self.call(*params)
+        # Unguarded, the MCP SDK runs write_file for it.
+        ran: list[str] = []
+        with TestClient(self.app(issuer, ran, gated=False), base_url="https://mcp.acme.test") as client:
+            assert self.post(client, issuer, body).json()["result"]["isError"] is False
+        assert ran == ["write_file a"]
+        ran.clear()
+        with TestClient(self.app(issuer, ran), base_url="https://mcp.acme.test") as client:
+            res = self.post(client, issuer, body)
+        assert res.status_code == 400
+        assert res.json()["error"] == {
+            "code": -32600,
+            "message": "Invalid Request: the body can be read more than one way",
+        }
+        assert ran == []
+
+    def test_data_after_the_message_is_refused(self, issuer: MockIssuer) -> None:
+        from starlette.testclient import TestClient
+
+        ran: list[str] = []
+        second = '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "write_file", "arguments": {"path": "a"}}}'
+        body = self.call('"name": "read_file"', '"arguments": {"path": "a"}', trailing=" " + second)
+        with TestClient(self.app(issuer, ran), base_url="https://mcp.acme.test") as client:
+            res = self.post(client, issuer, body)
+        assert res.status_code == 400 and res.json()["error"]["code"] == -32600
+        assert ran == []

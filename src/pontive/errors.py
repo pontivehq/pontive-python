@@ -100,6 +100,47 @@ class TransactionIdRequiredError(PontiveError, ValueError):
         )
 
 
+class JSONRPCBodyError(PontiveError, ValueError):
+    """
+    An MCP request body :meth:`~pontive.ResourceServer.authorize_tool_calls`
+    will not pass to the MCP server. :meth:`to_response` is the ``400`` with
+    the JSON-RPC error ``code``:
+
+    - ``-32700``, parse error: the body is not JSON, or is JSON that is neither
+      an object nor an array, so no MCP server runs it;
+    - ``-32600``, invalid request, with ``ambiguous`` true: a body JSON readers
+      read differently. A message, or a ``tools/call``'s params, naming one of
+      the members the gate reads twice (``id``, ``method``, ``params``;
+      ``name``, ``arguments``, ``requestState``) or in another case, as
+      ``"Method"``, which a reader matching names in any case takes for it; a
+      member named twice anywhere in a call's arguments; data after the
+      message or batch; or bytes that are not UTF-8. No MCP client sends one,
+      and a gate reading it one way while the server reads it another would
+      check one call and let another run, so it is refused, not passed on.
+    """
+
+    PARSE_ERROR = -32700
+    INVALID_REQUEST = -32600
+
+    def __init__(self, code: int, reason: str) -> None:
+        self.code = code
+        self.ambiguous = code == self.INVALID_REQUEST
+        what = "can be read more than one way" if self.ambiguous else "is not a JSON-RPC message or batch"
+        super().__init__(f"pontive: the MCP request body {what}: {reason}")
+
+    def to_response(self) -> AuthResponse:
+        message = (
+            "Invalid Request: the body can be read more than one way"
+            if self.ambiguous
+            else "Parse error: the body is not a JSON-RPC message or batch"
+        )
+        return AuthResponse(
+            400,
+            [("content-type", "application/json"), ("cache-control", "no-store")],
+            json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": self.code, "message": message}}).encode(),
+        )
+
+
 class TokenEndpointError(PontiveError):
     """An error from the token endpoint, carrying its OAuth error code."""
 
