@@ -469,7 +469,7 @@ role.
 
 ```python
 from pontive import ApprovalContext, ResourceRef, details_digest
-from pontive.management import AsyncPontive
+from pontive.management import AsyncPontive, DecisionCall
 
 client = AsyncPontive()   # PONTIVE_SECRET_KEY, a key with the decision role
 
@@ -479,6 +479,8 @@ decision = await client.decisions.require_and_consume(
     resource=ResourceRef("invoice", invoice_id),
     feature="ai_credits", quantity=12,
     transaction_id=request.headers.get("idempotency-key"),
+    # The call this pays for: a replay of the transaction id must repeat it.
+    call=DecisionCall("POST /invoices/{id}/pay", {"path": {"id": invoice_id}, "query": {}}),
     # What an approver sees, and the call's details that a one-call approval is bound to.
     approval=ApprovalContext(summary=f"Pay invoice {invoice_id}", details_digest=details_digest(body)),
 )
@@ -488,6 +490,7 @@ async with await client.decisions.require_and_hold(
     principal, permission="doc_read", resource=ResourceRef("doc", doc_id),
     lines=[{"feature": "llm_output_tokens", "quantity": 4000, "estimated": True}],
     transaction_id=request_id,
+    call=DecisionCall("summarize", {"doc_id": doc_id}),
 ) as hold:
     answer = await model(...)
     await hold.settle([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])
@@ -502,8 +505,9 @@ async with await client.decisions.require_and_hold(
   route raises the API's error as it is: `customer_unresolved` when neither
   the token's organization nor a `customer_id` names who pays.
   `pontive.management.decision_response(err)` is the answer for any of them,
-  `429` for `consume_busy`, `503` when Pontive did not answer and `401` for a
-  token the route did not verify included.
+  `422` for a transaction id billing will not replay, `429` for
+  `consume_busy`, `503` when Pontive did not answer and `401` for a token the
+  route did not verify included.
 - **Scopes first.** `scopes=[...]` are tested against the token before
   anything is asked; a missing one is an `InsufficientScopeError`, a
   `BearerError` `403` `insufficient_scope` naming the scopes it lacks.
@@ -513,6 +517,21 @@ async with await client.decisions.require_and_hold(
   `TransactionIdRequiredError` and nothing is asked. `consume_busy` is retried
   after its `Retry-After` up to `deadline` (10 seconds), then raises
   `ConsumeBusyError`.
+- **The call it pays for.** `call` is required: a `DecisionCall`, or a
+  `{"name": …, "arguments": …}` mapping. Its name is a tool's, or a route's
+  method in uppercase, a space and its path template from the server's root,
+  each parameter written `{name}`, as OpenAPI writes it; its arguments are the
+  tool's as sent, or the route's details, by default
+  `{"path": {...}, "query": {name: [values]}}`. Each decision sends
+  `sha256:` and the hex SHA-256 of the RFC 8785 JSON of
+  `{"call", "arguments"}` as `call_digest`, `pontive.call_digest(name,
+  arguments)`, and the API the principal was verified for, its `audience`, as
+  `audience`. Billing replays a transaction id only for the same call, within
+  24 hours and at most 3 times: another call raises
+  `IdempotencyKeyReusedError`, a late or fourth replay
+  `IdempotencyKeyExhaustedError`, both `422` and both an
+  `UnprocessableEntityError`. Nothing was consumed or held, and the call must
+  not run until it is sent with a new transaction id.
 - **Holds.** `require_and_hold` holds the worst case of `lines`, all or none,
   and returns a `DecisionHold`. `settle(lines)` records the actual usage and
   `release()` records nothing; both return at once and are sent in the
@@ -528,7 +547,8 @@ async with await client.decisions.require_and_hold(
   `on_unavailable` `allow`. The decision then has `entitlement` None and
   `entitlement_unavailable` true, and its usage is recorded in the background
   once billing answers, by billing's record-only consume, which records
-  without deciding: under the same transaction id in consume mode, and in
+  without deciding, with the call's `call_digest`: under the same
+  transaction id in consume mode, and in
   hold mode one per settled line under `{transaction_id}:{n}`, the id a settle
   of the n-th held line gives its event, the first held line of its feature
   not yet taken. A write that landed after all, a consume or a hold later
@@ -549,8 +569,13 @@ route sets `request.state.usage` to its settle lines, settled once it has
 answered; with no usage, a route that raises or answers 400 or more releases
 the hold, and any other answer settles the held lines, the worst case, as
 pontkit's Express adapter and pontive-go do. `summary` and `details` make the
-approval context. `add_resource_server` answers the refusals and records the
-status each route answers.
+approval context. The call is the route's, `route_call(request)`: its method
+and path template, a mount's prefix included and `{id:path}` written `{id}`,
+with its path parameters, percent-decoded, and its query, decoded with each
+name's values in order; `call_arguments`, which may be async, puts your own
+in their place, such as the body. `add_resource_server` answers the refusals,
+`422` with `idempotency_key_reused` or `idempotency_key_exhausted` among
+them, and records the status each route answers.
 
 ```python
 pay = require_and_consume(rs, client.decisions, permission="invoice_pay",
@@ -562,15 +587,22 @@ async def pay_invoice(id: str): ...
 ```
 
 **MCP servers.** A per-tool map decides each paid tool before it runs. The
-transaction id is the MCP session id and the request id; a transport with
-none (stateless HTTP, stdio) maps `transaction_id` per tool. The tool's
-arguments are the approved details. An approval asks the client to open the
-approval page, as `require_tool` does; a refusal is the tool's error, naming
-the reason: `The tool "pay_invoice" was not run: limit reached for this agent
-(496 of 500 ai_credits).` A held tool settles what it reports with
-`report_usage`; one that reports nothing is settled at its held lines, the
-worst case, when it returns, and one that raises or returns an error result
-releases its hold.
+call is the tool's name and its arguments as the client sent them, which are
+also the approved details; mcp 1 keeps no copy of them, so there the
+arguments the tool is called with stand in. The transaction id is the map's
+`transaction_id` when it gives one, else the call's `idempotency_key`
+argument when it is a string, else the MCP session id and the request id. A
+stateless server has no session id, so declare `idempotency_key: str | None
+= None` on each paid tool: a call with neither is not run, and its error
+asks for one. An approval asks the client to open the approval page, as
+`require_tool` does; a refusal is the tool's error, naming the reason: `The
+tool "pay_invoice" was not run: limit reached for this agent (496 of 500
+ai_credits).` A key billing will not replay is one too: `…was not run: its
+idempotency key was already used for a different call
+(idempotency_key_reused); call again with a new key.` A held tool settles
+what it reports with `report_usage`; one that reports nothing is settled at
+its held lines, the worst case, when it returns, and one that raises or
+returns an error result releases its hold.
 
 ```python
 from pontive.mcp import ToolDecision, ToolDecisions, report_usage
@@ -586,7 +618,7 @@ paid = ToolDecisions(client.decisions, {
 
 @server.tool()
 @paid
-async def summarize(doc_id: str, ctx: Context) -> str:
+async def summarize(doc_id: str, ctx: Context, idempotency_key: str | None = None) -> str:
     answer = await model(doc_id)
     report_usage([{"feature": "llm_output_tokens", "quantity": answer.output_tokens}])   # settles the hold
     return answer.text

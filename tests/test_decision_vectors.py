@@ -1,7 +1,8 @@
 """
-The shared decision vectors (pontive-spec 56 §6.1): ``testdata/decision-vectors.json``, copied byte for
-byte from pontkit's ``packages/server/src/decisions/testdata``, run against ``require_and_consume`` and
-``require_and_hold``, sync and async, with what the HTTP adapters answer and the MCP tool error.
+The shared decision vectors (pontive-spec 56 §6.1, §6.2): ``testdata/decision-vectors.json``, byte for
+byte the same file in pontkit, pontive-go and pontive-python, run against ``require_and_consume`` and
+``require_and_hold``, sync and async, with what the HTTP adapters answer and the MCP tool error, and an
+MCP paid tool's transaction id and call, ``mcp_tool_call``, as ``pontive.mcp.ToolDecisions`` makes them.
 """
 
 from __future__ import annotations
@@ -31,14 +32,18 @@ from pontive.management import (
     AsyncPontive,
     AuthorizationUnavailableError,
     ConsumeBusyError,
+    DecisionCall,
     EntitlementUnavailableError,
+    IdempotencyKeyExhaustedError,
+    IdempotencyKeyReusedError,
     Pontive,
     SettleDeliveryError,
     _decisions,
     decision_response,
+    tool_transaction_id,
 )
 from pontive.mcp import _refusal_text
-from tests.issuer import ISSUER, RESOURCE, MockIssuer
+from tests.issuer import ISSUER, MockIssuer
 
 FILE = Path(__file__).parent / "testdata" / "decision-vectors.json"
 SHARED = json.loads(FILE.read_text())
@@ -55,6 +60,8 @@ KINDS: dict[str, type[Exception]] = {
     "approval": ApprovalRequiredError,
     "entitlement_refused": EntitlementRefusedError,
     "consume_busy": ConsumeBusyError,
+    "idempotency_key_reused": IdempotencyKeyReusedError,
+    "idempotency_key_exhausted": IdempotencyKeyExhaustedError,
     "authorization_unavailable": AuthorizationUnavailableError,
     "entitlement_unavailable": EntitlementUnavailableError,
     "api_error": APIError,
@@ -94,16 +101,31 @@ def payer_key(payer: dict[str, Any]) -> str:
 
 
 def principal_for(issuer: MockIssuer, name: str) -> Principal:
-    """The principal the resource-server middleware verifies from the vector's claims, carrying its token."""
+    """
+    The principal the resource-server middleware verifies from the vector's claims, carrying its token: a
+    resource server for the vector's audience, which the principal names as the API it was verified for.
+    """
     shared = SHARED["principals"][name]
-    rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
+    rs = ResourceServer(issuer=ISSUER, resource=shared["audience"], **issuer.clients())
     verified = rs.verify_token(issuer.access_token(**shared["claims"]))
+    assert verified.audience == shared["audience"]
     return dataclasses.replace(verified, token=shared["token"])
 
 
 def arguments(vector: dict[str, Any]) -> dict[str, Any]:
-    """The vector's options as this SDK's keyword arguments."""
+    """
+    The vector's options as this SDK's keyword arguments. An ``mcp_tool_call``'s transaction id and call
+    are the MCP adapter's: the order :func:`tool_transaction_id` gives, and the tool's name and arguments
+    as sent; :class:`~pontive.TransactionIdRequiredError` when it has none.
+    """
     options = dict(vector["options"])
+    if vector["call"] == "mcp_tool_call":
+        tool, mcp = vector["tool"], vector["mcp"]
+        assert "call" not in options, "an mcp_tool_call's call is its tool"
+        options["transaction_id"] = tool_transaction_id(
+            options.pop("transaction_id", None), tool["arguments"], mcp["session_id"], mcp["request_id"]
+        )
+        options["call"] = DecisionCall(tool["name"], tool["arguments"])
     kwargs: dict[str, Any] = {"transaction_id": options.pop("transaction_id", None)}
     approval = options.pop("approval", None)
     if approval is not None:
@@ -154,9 +176,12 @@ def check_error(vector: dict[str, Any], err: Exception) -> None:
     if isinstance(err, ConsumeBusyError):
         assert err.retry_after == want["retry_after"]
 
+    # An MCP tool call has no HTTP answer: its vector names none, and its tool error instead.
     http = vector.get("http")
     answered = decision_response(err)
-    if http is None:
+    if "http" not in vector:
+        assert vector["call"] == "mcp_tool_call"
+    elif http is None:
         assert answered is None
     else:
         assert answered is not None and answered.status == http["status"]
@@ -215,13 +240,14 @@ def _isolated() -> Any:
 
 
 def test_the_file_is_the_shared_one() -> None:
-    # Byte for byte: git's blob id of pontkit's file at revotech-group/pontkit 67f89e84.
+    # Byte for byte pontive-go's decisions/testdata/decision-vectors.json at pontivehq/pontive-go 457e336.
     import hashlib
 
-    data = FILE.read_bytes()
-    blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 - git's object id
-    assert blob == "d85444263cf9f3ce56d5aa1e33dd7a344d5697cd"
+    assert hashlib.sha256(FILE.read_bytes()).hexdigest() == (
+        "3a920ae7f7ed75aba84dfbfd6e1d7c2de97f2296f9a920e7a33eba82a2457e7a"
+    )
     assert set(SHARED["kinds"]) == set(KINDS)
+    assert {v["call"] for v in VECTORS} == {"require_and_consume", "require_and_hold", "mcp_tool_call"}
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[v["name"] for v in VECTORS])
@@ -241,7 +267,7 @@ def test_vector(issuer: MockIssuer, vector: dict[str, Any]) -> None:
     raised: Exception | None = None
     handle = None
     try:
-        if vector["call"] == "require_and_consume":
+        if vector["call"] in ("require_and_consume", "mcp_tool_call"):
             returned: Any = client.decisions.require_and_consume(principal, **arguments(vector))
         else:
             handle = client.decisions.require_and_hold(principal, **arguments(vector))
@@ -280,7 +306,7 @@ async def test_vector_async(issuer: MockIssuer, vector: dict[str, Any]) -> None:
     raised: Exception | None = None
     handle = None
     try:
-        if vector["call"] == "require_and_consume":
+        if vector["call"] in ("require_and_consume", "mcp_tool_call"):
             returned: Any = await client.decisions.require_and_consume(principal, **arguments(vector))
         else:
             handle = await client.decisions.require_and_hold(principal, **arguments(vector))

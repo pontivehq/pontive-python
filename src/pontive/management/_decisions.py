@@ -12,6 +12,13 @@ the hold id, until billing answers or the hold expires.
 - **Scopes first** (56 D7): ``scopes`` are tested against the verified
   principal before the request; a missing one asks nothing.
 - **No local fast path** (56 D8): a paid call always asks.
+- **The call and the API** (56 §5.1, §5.5; 58 §12 findings 1, 2): every
+  decision sends the :class:`DecisionCall` it pays for as ``call_digest``, and
+  the API the token was verified for as ``audience``. A replay of a
+  transaction id must be the same call, within 24 hours and at most 3 times:
+  another call is :class:`IdempotencyKeyReusedError`, a late or fourth replay
+  :class:`IdempotencyKeyExhaustedError`, both ``422``, and the call must not
+  run until it is sent with a new transaction id.
 - **``consume_busy``** and any other ``429`` are retried after their
   ``Retry-After``, with the same ``transaction_id``, up to the call's deadline.
 - **A refusal by authorization in hold mode** releases that
@@ -25,7 +32,8 @@ the hold id, until billing answers or the hold expires.
   in the background once billing answers, by billing's record-only consume:
   under the same transaction id in consume mode, and in hold mode one per
   settled line under ``{transaction_id}:{n}``, the ids a settle gives them,
-  then a release of the hold that may have landed.
+  then a release of the hold that may have landed. Each carries the call's
+  ``call_digest``, which billing compares with a write that landed.
 """
 
 from __future__ import annotations
@@ -49,7 +57,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from .. import _util
-from ..approval import ApprovalContext, approval_request_of
+from ..approval import ApprovalContext, approval_request_of, call_digest
 from ..authorization import ResourceRef
 from ..errors import (
     ApprovalRequiredError,
@@ -68,6 +76,8 @@ from ._errors import (
     AuthorizationUnavailableError,
     CustomerUnresolvedError,
     EntitlementUnavailableError,
+    IdempotencyKeyExhaustedError,
+    IdempotencyKeyReusedError,
     RateLimitError,
     SettleDeliveryError,
     retry_after_seconds,
@@ -139,6 +149,86 @@ class SettleLine(TypedDict, total=False):
 # --- the call ---------------------------------------------------------------------
 
 
+#: The argument a paid MCP tool call carries its idempotency key in, read as the call's transaction id
+#: when the tool's map gives none (pontive-spec 56 §6.2, 58 §12 finding 3). Declare it in a paid tool's
+#: input schema, a string, so a client can repeat a call it lost the answer to without paying twice.
+IDEMPOTENCY_KEY_ARGUMENT = "idempotency_key"
+
+
+@dataclass(frozen=True)
+class DecisionCall:
+    """
+    The call a decision pays for (pontive-spec 56 §5.1, 58 §12 finding 1).
+    Every decision sends its :meth:`digest` as ``call_digest``: a replay of a
+    transaction id must be the same call, or billing refuses it
+    :class:`IdempotencyKeyReusedError`, and it replays a call at most 3 times
+    within 24 hours, then :class:`IdempotencyKeyExhaustedError`.
+
+    A ``{"name": …, "arguments": …}`` mapping is taken in its place.
+    """
+
+    #: A tool's name, ``"pay_invoice"``; or a route's method in uppercase, a space and its path template
+    #: from the server's root, each path parameter written ``{name}``: ``"POST /v1/invoices/{id}/pay"``,
+    #: as OpenAPI and Pontive Tollgate's map write it. :func:`pontive.fastapi.route_call` names a FastAPI route.
+    name: str
+    #: A tool's arguments, as sent; or a route's details, by default its path parameters and query,
+    #: ``{"path": {name: value}, "query": {name: [values]}}``. None digests as ``{}``.
+    arguments: Any = None
+
+    def digest(self) -> str:
+        """The call's ``call_digest``: :func:`pontive.call_digest` of its name and arguments."""
+        return _call_digest(self)
+
+
+def _call_digest(call: object) -> str:
+    name: object = None
+    arguments: Any = None
+    if isinstance(call, DecisionCall):
+        name, arguments = call.name, call.arguments
+    elif isinstance(call, Mapping):
+        name, arguments = call.get("name"), call.get("arguments")
+    elif call is not None:
+        raise TypeError("pontive: a decision's call is a DecisionCall, or a mapping with its name and arguments")
+    if not isinstance(name, str) or not name:
+        raise ValueError(
+            "pontive: a decision needs its call, whose digest it sends: the tool's name, or the route's method and"
+            " path template"
+        )
+    try:
+        return call_digest(name, arguments)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"pontive: the call {name} cannot be digested: {err}") from err
+
+
+def tool_transaction_id(
+    mapped: str | None,
+    arguments: Mapping[str, Any] | None,
+    session_id: str | None,
+    request_id: str | int | None,
+) -> str:
+    """
+    A paid MCP tool call's transaction id, in the order pontive-spec 56 §6.2
+    and 58 D7 decide: ``mapped``, the tool map's, when it is not empty; else
+    the call's ``idempotency_key`` argument when it is a string that is not
+    empty, any other value read as none; else the MCP session id and the
+    JSON-RPC request id, ``"{session}:{id}"``, stable across the transport's
+    retries of one call. A stateless server, as MCP 2026-07-28 is served, has
+    no session id, so a call with neither of the first two raises
+    :class:`~pontive.TransactionIdRequiredError`, and is not run.
+    """
+    if isinstance(mapped, str) and mapped:
+        return mapped
+    key = arguments.get(IDEMPOTENCY_KEY_ARGUMENT) if isinstance(arguments, Mapping) else None
+    if isinstance(key, str) and key:
+        return key
+    if session_id and request_id is not None and not isinstance(request_id, bool):
+        return f"{session_id}:{request_id}"
+    raise TransactionIdRequiredError(
+        "pontive: the tool's map gives no transaction id, the call has no idempotency_key argument, and there is"
+        " no MCP session"
+    )
+
+
 def _need(value: object, what: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"pontive: a decision needs {what}")
@@ -194,6 +284,8 @@ class _Call:
     customer_id: str | None
     #: Seconds the call may take in all.
     deadline: float
+    #: The call's ``call_digest``, sent with the decision and with each late write.
+    call_digest: str
     event_type: str | None = None
     properties: Mapping[str, PropertyValue] | None = None
     #: The features the call pays for, in the order of its lines.
@@ -218,6 +310,7 @@ def _call(
     permission: str,
     resource: ResourceRef | Mapping[str, str],
     transaction_id: str | None,
+    call: DecisionCall | Mapping[str, Any],
     customer_id: str | None,
     scopes: Sequence[str] | None,
     approval: ApprovalContext | None,
@@ -234,6 +327,7 @@ def _call(
     who = _principal(principal)
     if not isinstance(transaction_id, str) or not transaction_id:
         raise TransactionIdRequiredError()
+    digest = _call_digest(call)
     refused = _scope_error(who, scopes)
     if refused is not None:
         raise refused
@@ -244,7 +338,11 @@ def _call(
         "resource": target,
         "mode": mode,
         "transaction_id": transaction_id,
+        "call_digest": digest,
     }
+    if who.audience:
+        # The API the token was verified for: Pontive refuses a token minted for another (58 §12 finding 2).
+        body["audience"] = who.audience
     held: list[DecisionLine] = []
     if mode == "hold" and lines:
         if feature is not None or quantity is not None:
@@ -284,6 +382,7 @@ def _call(
         resource=ResourceRef(target["type"], target["id"]),
         customer_id=customer_id or None,
         deadline=DECISION_DEADLINE if deadline is None else deadline,
+        call_digest=digest,
         event_type=event_type or None,
         properties=properties or None,
         lines=held,
@@ -428,9 +527,10 @@ def _consume_later(call: _Call) -> ConsumeEntitlementRequest:
     The usage a call billing did not answer records once it does: the same
     feature, quantity and transaction id, naming the payer as the decision
     did, with the token's attribution, so it dedupes against a consume that
-    landed. The late write sends it record-only.
+    landed, and the call's digest, which billing compares with its. The late
+    write sends it record-only.
     """
-    return _consume_body(
+    body = _consume_body(
         payer_fields(call.principal, call.customer_id),
         call.body["feature"],
         call.transaction_id,
@@ -439,19 +539,22 @@ def _consume_later(call: _Call) -> ConsumeEntitlementRequest:
         call.properties,
         token_attribution(call.principal),
     )
+    body["call_digest"] = call.call_digest
+    return body
 
 
 def _hold_later(call: _Call) -> CreateHoldRequest:
     """
     The hold a call billing did not answer would have made: who pays, who
-    used, and the decision's lines, which its settle's lines are recorded
-    against.
+    used, the call's digest, and the decision's lines, which its settle's
+    lines are recorded against.
     """
     body = cast(
         "CreateHoldRequest",
         {
             **payer_fields(call.principal, call.customer_id),
             "transaction_id": call.transaction_id,
+            "call_digest": call.call_digest,
             "lines": call.body.get("lines") or call.lines,
         },
     )
@@ -705,6 +808,14 @@ def _settle_failure(
 # --- the answer an API sends -------------------------------------------------------
 
 
+#: What an API answers for a transaction id billing will not replay, the same words in every Pontive SDK.
+_REPLAY_REFUSALS = {
+    "idempotency_key_reused": "This idempotency key was already used for a different call. Send the call again with a"
+    " new key.",
+    "idempotency_key_exhausted": "This idempotency key can no longer be replayed. Send the call again with a new key.",
+}
+
+
 def decision_response(err: BaseException) -> AuthResponse | None:
     """
     The answer an HTTP API sends for an error of ``require_and_consume`` or
@@ -716,6 +827,9 @@ def decision_response(err: BaseException) -> AuthResponse | None:
     - ``403`` for a refusal by authorization (``insufficient_permission``), a
       missing scope (``insufficient_scope``), or an approval;
     - ``402`` ``{"error": {"code": <reason>, "limit": …}}`` for a refusal by billing;
+    - ``422`` ``idempotency_key_reused`` or ``idempotency_key_exhausted`` for a
+      transaction id billing will not replay: the call was not run, and needs
+      a new key;
     - ``429`` with ``Retry-After`` for ``consume_busy`` after its retries, or
       ``hold_limit_reached``;
     - ``503`` when Pontive did not answer for authorization or billing.
@@ -728,6 +842,11 @@ def decision_response(err: BaseException) -> AuthResponse | None:
         # The token the route did not verify: the caller gets a new one.
         return BearerError(401, "invalid_token", 'Bearer error="invalid_token"', "the token is not valid").to_response()
     headers = [("content-type", "application/json"), ("cache-control", "no-store")]
+    if isinstance(err, (IdempotencyKeyReusedError, IdempotencyKeyExhaustedError)):
+        code = "idempotency_key_reused" if isinstance(err, IdempotencyKeyReusedError) else "idempotency_key_exhausted"
+        return AuthResponse(
+            422, headers, json.dumps({"error": {"code": code, "message": _REPLAY_REFUSALS[code]}}).encode()
+        )
     if isinstance(err, RateLimitError) and err.code in ("consume_busy", "hold_limit_reached"):
         if err.retry_after is not None:
             headers.append(("retry-after", str(math.ceil(err.retry_after))))
@@ -771,10 +890,13 @@ def _options(request_options: RequestOptions | None) -> RequestOptions:
 #   recorded here (billing-svc 78ebb19d, ``holds_settle.go`` and the settle statement). Each
 #   event carries the held line's event type, and its properties with the settle line's set
 #   over them, the call marker included, as a settle records them, and the hold's
-#   attribution. Once every line is recorded, a hold that may have landed is released by its
-#   transaction id, ``hold_not_found`` or ``hold_closed`` being nothing to release: left to
-#   expire, it would record its unrecorded held lines at their held amounts, a line of zero
-#   held at its estimate with the call marker among them. A line refused leaves the hold to
+#   attribution and ``call_digest``: a paid call's, which billing compares with the digest a
+#   write that landed kept, though a record-only consume is exempt from the replay window
+#   and count; none for a metered LLM call's hold, which has none. Once every line is
+#   recorded, a hold that may have landed is released by its transaction id,
+#   ``hold_not_found`` or ``hold_closed`` being nothing to release: left to expire, it would
+#   record its unrecorded held lines at their held amounts, a line of zero held at its
+#   estimate with the call marker among them. A line refused leaves the hold to
 #   expire, the backstop.
 #
 # The lines go in order in one background job; a retry resumes at the first line billing has
@@ -817,7 +939,7 @@ def _recorded_lines(
     sent = cast("Mapping[str, Any]", hold)
     tid = sent["transaction_id"]
     held: list[Mapping[str, Any]] = list(sent.get("lines") or [])
-    who = {k: sent[k] for k in ("customer_id", "subject", *_ATTRIBUTION) if k in sent}
+    who = {k: sent[k] for k in ("customer_id", "subject", "call_digest", *_ATTRIBUTION) if k in sent}
     taken = [False] * len(held)
     out: list[tuple[SettleLineInput, ConsumeEntitlementRequest]] = []
     for line in lines:
@@ -1020,6 +1142,7 @@ class Decisions(_GeneratedDecisions):
         resource: ResourceRef | Mapping[str, str],
         feature: str,
         transaction_id: str | None,
+        call: DecisionCall | Mapping[str, Any],
         quantity: Quantity | None = None,
         event_type: str | None = None,
         properties: Mapping[str, PropertyValue] | None = None,
@@ -1042,6 +1165,12 @@ class Decisions(_GeneratedDecisions):
         :param permission: The permission key, or a tool gate's scope with ``resource`` the ``sys_api``.
         :param transaction_id: One per call, stable across its retries: a retry never consumes twice.
             Without one, :class:`~pontive.TransactionIdRequiredError` and nothing is asked.
+        :param call: The :class:`DecisionCall` the decision pays for: a tool's name and arguments, or a
+            route's method and path template and its details. Its digest is sent as ``call_digest``, with
+            the API the principal was verified for as ``audience``. A replay of ``transaction_id`` for
+            another call raises :class:`~pontive.management.IdempotencyKeyReusedError`, and one more than
+            3 times or 24 hours after the first :class:`~pontive.management.IdempotencyKeyExhaustedError`,
+            both ``422``: nothing was consumed, and the call must not run until it is sent with a new key.
         :param customer_id: Who pays; default the token's organization, whose Customer billing finds.
         :param scopes: Tested against the token before anything is asked: a missing one raises
             :class:`~pontive.InsufficientScopeError`, a ``403`` ``insufficient_scope``.
@@ -1054,17 +1183,19 @@ class Decisions(_GeneratedDecisions):
         decision then has ``entitlement`` None and ``entitlement_unavailable``
         true, and its usage is recorded in the background once billing
         answers, by a record-only consume with the same transaction id, which
-        a consume that landed answers. Otherwise it raises
+        a consume that landed answers, and the call's ``call_digest``.
+        Otherwise it raises
         :class:`~pontive.management.EntitlementUnavailableError`. Any other
         refusal of the route, ``customer_unresolved`` among them, raises the
         API's error as it is.
         """
-        call = _call(
+        req = _call(
             principal,
             mode="consume",
             permission=permission,
             resource=resource,
             transaction_id=transaction_id,
+            call=call,
             customer_id=customer_id,
             scopes=scopes,
             approval=approval,
@@ -1075,12 +1206,12 @@ class Decisions(_GeneratedDecisions):
             event_type=event_type,
             properties=properties,
         )
-        decision = self._decide(call, request_options)
+        decision = self._decide(req, request_options)
         if decision is None:
-            self._send_consume(call)
-            return _unpaid(call)
+            self._send_consume(req)
+            return _unpaid(req)
         if decision.get("allowed") is not True:
-            raise _refusal(decision, call)
+            raise _refusal(decision, req)
         return decision
 
     def require_and_hold(
@@ -1090,6 +1221,7 @@ class Decisions(_GeneratedDecisions):
         permission: str,
         resource: ResourceRef | Mapping[str, str],
         transaction_id: str | None,
+        call: DecisionCall | Mapping[str, Any],
         lines: Sequence[DecisionHoldLine] | None = None,
         feature: str | None = None,
         quantity: Quantity | None = None,
@@ -1124,15 +1256,19 @@ class Decisions(_GeneratedDecisions):
         ``allow``, the handle has no ``hold_id``: its settle records each line
         once billing answers, by a record-only consume under
         ``{transaction_id}:{n}``, the id a settle of the n-th held line gives
-        its event, then releases a hold that may have landed by its
-        transaction id, as its release does.
+        its event, each with the call's ``call_digest``, then releases a hold
+        that may have landed by its transaction id, as its release does.
+
+        ``call`` is the call the hold pays for, as :meth:`require_and_consume`
+        takes it; the hold keeps its digest.
         """
-        call = _call(
+        req = _call(
             principal,
             mode="hold",
             permission=permission,
             resource=resource,
             transaction_id=transaction_id,
+            call=call,
             customer_id=customer_id,
             scopes=scopes,
             approval=approval,
@@ -1146,14 +1282,14 @@ class Decisions(_GeneratedDecisions):
             hold_ttl=hold_ttl,
             estimate_margin=estimate_margin,
         )
-        decision = self._decide(call, request_options)
+        decision = self._decide(req, request_options)
         if decision is None:
-            return DecisionHold(self, call, _unpaid(call))
+            return DecisionHold(self, req, _unpaid(req))
         if decision.get("allowed") is not True:
             if decision.get("refused_by") not in ("approval", "entitlement"):
-                self._release_by_transaction(call)
-            raise _refusal(decision, call)
-        return DecisionHold(self, call, decision)
+                self._release_by_transaction(req)
+            raise _refusal(decision, req)
+        return DecisionHold(self, req, decision)
 
     def flush(self) -> None:
         """Sends the settles and releases left now, and returns once each is answered or given up."""
@@ -1294,6 +1430,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         resource: ResourceRef | Mapping[str, str],
         feature: str,
         transaction_id: str | None,
+        call: DecisionCall | Mapping[str, Any],
         quantity: Quantity | None = None,
         event_type: str | None = None,
         properties: Mapping[str, PropertyValue] | None = None,
@@ -1305,12 +1442,13 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         request_options: RequestOptions | None = None,
     ) -> Decision:
         """As :meth:`Decisions.require_and_consume`."""
-        call = _call(
+        req = _call(
             principal,
             mode="consume",
             permission=permission,
             resource=resource,
             transaction_id=transaction_id,
+            call=call,
             customer_id=customer_id,
             scopes=scopes,
             approval=approval,
@@ -1321,12 +1459,12 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
             event_type=event_type,
             properties=properties,
         )
-        decision = await self._decide(call, request_options)
+        decision = await self._decide(req, request_options)
         if decision is None:
-            self._send_consume(call)
-            return _unpaid(call)
+            self._send_consume(req)
+            return _unpaid(req)
         if decision.get("allowed") is not True:
-            raise _refusal(decision, call)
+            raise _refusal(decision, req)
         return decision
 
     async def require_and_hold(
@@ -1336,6 +1474,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         permission: str,
         resource: ResourceRef | Mapping[str, str],
         transaction_id: str | None,
+        call: DecisionCall | Mapping[str, Any],
         lines: Sequence[DecisionHoldLine] | None = None,
         feature: str | None = None,
         quantity: Quantity | None = None,
@@ -1351,12 +1490,13 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         request_options: RequestOptions | None = None,
     ) -> AsyncDecisionHold:
         """As :meth:`Decisions.require_and_hold`."""
-        call = _call(
+        req = _call(
             principal,
             mode="hold",
             permission=permission,
             resource=resource,
             transaction_id=transaction_id,
+            call=call,
             customer_id=customer_id,
             scopes=scopes,
             approval=approval,
@@ -1370,14 +1510,14 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
             hold_ttl=hold_ttl,
             estimate_margin=estimate_margin,
         )
-        decision = await self._decide(call, request_options)
+        decision = await self._decide(req, request_options)
         if decision is None:
-            return AsyncDecisionHold(self, call, _unpaid(call))
+            return AsyncDecisionHold(self, req, _unpaid(req))
         if decision.get("allowed") is not True:
             if decision.get("refused_by") not in ("approval", "entitlement"):
-                self._release_by_transaction(call)
-            raise _refusal(decision, call)
-        return AsyncDecisionHold(self, call, decision)
+                self._release_by_transaction(req)
+            raise _refusal(decision, req)
+        return AsyncDecisionHold(self, req, decision)
 
     async def flush(self) -> None:
         """As :meth:`Decisions.flush`."""

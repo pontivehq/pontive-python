@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Principal, ResourceServer, ServerAuth, Session
+from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Principal, ResourceServer, ServerAuth, Session, call_digest
 from pontive.fastapi import PontiveMiddleware, add_resource_server, get_session, require_bearer, require_session
 from tests.conftest import Clock
 from tests.flows import location_of, login_params
@@ -195,7 +195,7 @@ class TestSessions:
 
 def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
     from pontive import ResourceRef
-    from pontive.fastapi import require_and_consume, require_and_hold
+    from pontive.fastapi import require_and_consume, require_and_hold, route_call
     from tests.test_decisions import FakeAuthz
 
     api = FakeAuthz()
@@ -234,9 +234,14 @@ def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
         return {"hold": hold.hold_id}
 
     @app.post("/direct")
-    async def direct(principal: Principal = Depends(require_bearer(rs))) -> dict[str, Any]:
+    async def direct(request: Request, principal: Principal = Depends(require_bearer(rs))) -> dict[str, Any]:
         await decisions.require_and_consume(
-            principal, permission="p", resource=ResourceRef("doc", "d"), feature="f", transaction_id="t"
+            principal,
+            permission="p",
+            resource=ResourceRef("doc", "d"),
+            feature="f",
+            transaction_id="t",
+            call=route_call(request),
         )
         return {}
 
@@ -312,6 +317,10 @@ class TestPaidRoutes:
         (body,) = api.bodies("/v1/decisions")
         assert (body["transaction_id"], body["resource"]) == ("req_1", {"type": "invoice", "id": "inv_42"})
         assert body["approval"] == {"summary": "Pay invoice inv_42", "details_digest": details_digest({"amount": 2500})}
+        # The call is the route's, by its template, with its path parameters and query; and the API is the
+        # resource server's.
+        want = call_digest("POST /invoices/{id}/pay", {"path": {"id": "inv_42"}, "query": {}})
+        assert (body["call_digest"], body["audience"]) == (want, RESOURCE)
 
     def test_refusals_answer_as_the_spec_says(self, issuer: MockIssuer) -> None:
         from tests.test_decisions import LIMIT, error, refused, reply
@@ -335,9 +344,59 @@ class TestPaidRoutes:
         api.decision = lambda body, n: error(503, "authorization_unavailable")
         res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
         assert res.status_code == 503
+        api.decision = lambda body, n: error(422, "idempotency_key_reused")
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.status_code == 422 and res.json()["error"]["code"] == "idempotency_key_reused"
+        api.decision = lambda body, n: error(422, "idempotency_key_exhausted")
+        res = client.post("/summaries", headers=headers)
+        assert res.status_code == 422 and res.json() == {
+            "error": {
+                "code": "idempotency_key_exhausted",
+                "message": "This idempotency key can no longer be replayed. Send the call again with a new key.",
+            }
+        }
         # A route's own call is answered the same way.
         api.decision = lambda body, n: reply(200, refused("entitlement", "balance_exhausted"))
         assert client.post("/direct", headers=headers).status_code == 402
+        api.decision = lambda body, n: error(422, "idempotency_key_reused")
+        assert client.post("/direct", headers=headers).status_code == 422
+        assert api.bodies("/v1/decisions")[-1]["call_digest"] == call_digest("POST /direct", {"path": {}, "query": {}})
+
+    def test_a_route_call_by_its_template_under_a_mount(self, issuer: MockIssuer) -> None:
+        from pontive.fastapi import require_and_consume, route_call
+        from tests.test_decisions import FakeAuthz
+
+        api = FakeAuthz()
+        decisions = api.async_client().decisions
+        rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
+
+        async def body(request: Request) -> Any:
+            return {"body": await request.json()}
+
+        pay = require_and_consume(
+            rs, decisions, permission="p", resource={"type": "doc", "id": "d"}, feature="f", call_arguments=body
+        )
+        inner = FastAPI()
+        calls: list[Any] = []
+
+        @inner.post("/files/{path:path}")
+        async def put_file(request: Request, path: str, decision: Any = Depends(pay)) -> dict[str, Any]:
+            calls.append(route_call(request))
+            return {}
+
+        app = FastAPI()
+        add_resource_server(app, rs)
+        app.mount("/v1", inner)
+        client = TestClient(app, root_path="/svc")
+        res = client.post("/svc/v1/files/a%2Fb/c.txt?x=1&x=&y=a+b", json={"n": 1}, headers=self.headers(issuer))
+        assert res.status_code == 200, res.text
+        # The mount's prefix is in the template, the server's root path is not; {path:path} is {path}.
+        (call,) = calls
+        assert call.name == "POST /v1/files/{path}"
+        assert call.arguments == {"path": {"path": "a/b/c.txt"}, "query": {"x": ["1", ""], "y": ["a b"]}}
+        # call_arguments takes the route details' place.
+        (sent,) = api.bodies("/v1/decisions")
+        assert sent["call_digest"] == call_digest("POST /v1/files/{path}", {"body": {"n": 1}})
 
     def test_scopes_first_and_a_transaction_id_required(self, issuer: MockIssuer) -> None:
         client, api, _decisions = paid_app(issuer)

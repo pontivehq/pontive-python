@@ -1,0 +1,71 @@
+{
+  "about": "pontive-spec 56 §5.1 and 58 §12 finding 1: the call_digest every decision sends, the same in every Pontive server SDK and in Pontive Tollgate. call_digest is 'sha256:' and the lowercase hex SHA-256 of the UTF-8 bytes of the RFC 8785 canonical JSON of the object {\"call\": call, \"arguments\": arguments}, canonicalized as an approval's details digest is (51 §6.2): members sorted by their names' UTF-16 code units, no whitespace, a string escaped only for '\"', '\\' and the controls below U+0020, as \\b \\t \\n \\f \\r or else \\u00xx in lowercase hex, every other character written as itself, and a number read as an IEEE 754 double and written as ECMAScript's Number.prototype.toString writes it, so 2500.0 is 2500 and 9007199254740993 rounds to 9007199254740992. A member named twice is an error, and nothing is digested. Arguments that are null or absent digest as {}. For an MCP tool, call is the tools/call's name and arguments its arguments as sent, every member kept, an idempotency_key argument too. For an HTTP route, call is the request's method in uppercase, a space, and the route's path template from the server's root, each path parameter written {name}, with no host and no query: Go's http.ServeMux pattern 'POST /v1/invoices/{id}/pay' with its method and host dropped, {name...} written {name} and {$} dropped; Express '/v1/invoices/:id/pay'; FastAPI's {name} and {name:path} both written {name}; the same template OpenAPI and Tollgate's map write. A route's arguments are by default {\"path\": {name: value}, \"query\": {name: [values]}}: each path parameter percent-decoded, and the query decoded as application/x-www-form-urlencoded, '+' a space, a name with no '=' or an empty value kept as \"\", each name's values in the order they came; both members are always there, {} when empty. A server may digest arguments of its own in place of the default, such as the route's details with its body. Each vector gives call and arguments, and for a route 'route': the method, the template, and the request target the server receives, from which the SDK's default must give the same call and arguments. 'canonical' is the canonical JSON text, a JSON string here, whose UTF-8 bytes are hashed; 'call_digest' is the digest.",
+  "vectors": [
+    {
+      "name": "a tool: its name and its arguments as sent, the idempotency_key argument among them",
+      "call": "pay_invoice",
+      "arguments": {"invoice_id": "INV-0042", "idempotency_key": "pay-INV-0042-7f3a"},
+      "canonical": "{\"arguments\":{\"idempotency_key\":\"pay-INV-0042-7f3a\",\"invoice_id\":\"INV-0042\"},\"call\":\"pay_invoice\"}",
+      "call_digest": "sha256:f35827727b03b7467d952741de8c4c866dc9e64ca2bf0748d9f4b456e00dd25c"
+    },
+    {
+      "name": "a tool with nested arguments: objects sorted at every depth, arrays kept in order, true, false and null kept",
+      "call": "send_invoice",
+      "arguments": {"to": {"name": "Globex", "emails": ["ap@globex.test", "cfo@globex.test"]}, "invoice_id": "INV-0042", "remind": true, "cc": null, "draft": false, "lines": [{"sku": "B", "qty": 2}, {"sku": "A", "qty": 1}]},
+      "canonical": "{\"arguments\":{\"cc\":null,\"draft\":false,\"invoice_id\":\"INV-0042\",\"lines\":[{\"qty\":2,\"sku\":\"B\"},{\"qty\":1,\"sku\":\"A\"}],\"remind\":true,\"to\":{\"emails\":[\"ap@globex.test\",\"cfo@globex.test\"],\"name\":\"Globex\"}},\"call\":\"send_invoice\"}",
+      "call_digest": "sha256:7f214ba85bf20fe741fa0953c078af2fbded79414e68b404e3996e3b49dd621a"
+    },
+    {
+      "name": "a route with a path parameter and a query: a name repeated keeps its values in order, '+' and percent escapes decode, and a blank value is kept",
+      "route": {"method": "POST", "template": "/v1/invoices/{id}/pay", "target": "/v1/invoices/INV-0042/pay?expand=lines&note=caf%C3%A9+au+lait&expand=customer&draft="},
+      "call": "POST /v1/invoices/{id}/pay",
+      "arguments": {"path": {"id": "INV-0042"}, "query": {"expand": ["lines", "customer"], "note": ["café au lait"], "draft": [""]}},
+      "canonical": "{\"arguments\":{\"path\":{\"id\":\"INV-0042\"},\"query\":{\"draft\":[\"\"],\"expand\":[\"lines\",\"customer\"],\"note\":[\"café au lait\"]}},\"call\":\"POST /v1/invoices/{id}/pay\"}",
+      "call_digest": "sha256:c6a3564ca07036c1e0b01cf62047f69ced432c11cf753859b1d803202dabafbc"
+    },
+    {
+      "name": "a route with two path parameters, one percent-encoded, and no query",
+      "route": {"method": "GET", "template": "/v1/customers/{customer}/documents/{id}", "target": "/v1/customers/cus_acme/documents/r%C3%A9sum%C3%A9"},
+      "call": "GET /v1/customers/{customer}/documents/{id}",
+      "arguments": {"path": {"customer": "cus_acme", "id": "résumé"}, "query": {}},
+      "canonical": "{\"arguments\":{\"path\":{\"customer\":\"cus_acme\",\"id\":\"résumé\"},\"query\":{}},\"call\":\"GET /v1/customers/{customer}/documents/{id}\"}",
+      "call_digest": "sha256:5b5d01cc169232fdf5e3043fc90cf164b23ad630c0aaac8053682466c46c6149"
+    },
+    {
+      "name": "a route with no path parameter and no query: both members are there, empty",
+      "route": {"method": "POST", "template": "/v1/reports", "target": "/v1/reports"},
+      "call": "POST /v1/reports",
+      "arguments": {"path": {}, "query": {}},
+      "canonical": "{\"arguments\":{\"path\":{},\"query\":{}},\"call\":\"POST /v1/reports\"}",
+      "call_digest": "sha256:fbc240f03dd9dda151a5455bfdf037f7d9b6cb43ed1b3e66ad4cf664edd5e63a"
+    },
+    {
+      "name": "Unicode: escapes and literal characters canonicalize alike, only '\"', '\\' and the controls below U+0020 are escaped, and members sort by UTF-16 code units, so 😀, a surrogate pair from U+D83D, comes before Ａ, U+FF21",
+      "call": "annotate",
+      "arguments": {"Ａ": "fullwidth", "😀": "grin", "é": "e acute", "z": "last ascii", "note": "caf\u00e9 \ud83d\ude00 \u2028", "esc": "tab\there \"q\" back\\slash \/ \u001f \u007f"},
+      "canonical": "{\"arguments\":{\"esc\":\"tab\\there \\\"q\\\" back\\\\slash / \\u001f \u007f\",\"note\":\"café 😀 \u2028\",\"z\":\"last ascii\",\"é\":\"e acute\",\"😀\":\"grin\",\"Ａ\":\"fullwidth\"},\"call\":\"annotate\"}",
+      "call_digest": "sha256:2638335294cf7a7ad1e77c8cdbb2e3db5e35351419e26bc13e08628a448f6e8f"
+    },
+    {
+      "name": "numbers: written as ECMAScript writes a double",
+      "call": "quote",
+      "arguments": {"amount": 2500.0, "big": 1e21, "small": 1E-7, "negative_zero": -0.0, "unsafe": 9007199254740993, "tenth": 0.1, "one": 100E-2, "huge": 123456789012345678901234, "tiny": 5e-324, "list": [1.0, -1.5e-7, 1e-6, 1e20, 0.000001234]},
+      "canonical": "{\"arguments\":{\"amount\":2500,\"big\":1e+21,\"huge\":1.2345678901234569e+23,\"list\":[1,-1.5e-7,0.000001,100000000000000000000,0.000001234],\"negative_zero\":0,\"one\":1,\"small\":1e-7,\"tenth\":0.1,\"tiny\":5e-324,\"unsafe\":9007199254740992},\"call\":\"quote\"}",
+      "call_digest": "sha256:521ddc55b93797ea8d969c748872fecf0836043d59ffc097c986c97242935bfd"
+    },
+    {
+      "name": "a tool with empty arguments",
+      "call": "list_invoices",
+      "arguments": {},
+      "canonical": "{\"arguments\":{},\"call\":\"list_invoices\"}",
+      "call_digest": "sha256:2422fabad1dca371e891845294a35a99ac3d4d959a48398fd8121c3e5a7f830c"
+    },
+    {
+      "name": "a tool with null arguments digests as {}",
+      "call": "list_invoices",
+      "arguments": null,
+      "canonical": "{\"arguments\":{},\"call\":\"list_invoices\"}",
+      "call_digest": "sha256:2422fabad1dca371e891845294a35a99ac3d4d959a48398fd8121c3e5a7f830c"
+    }
+  ]
+}

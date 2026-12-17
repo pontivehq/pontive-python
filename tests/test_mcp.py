@@ -236,12 +236,23 @@ def paid_tools(api: Any) -> ToolDecisions:
 
 
 class PaidCall:
-    """One tools/call, as the MCP SDK runs it: the verified token in context, and the tool's Context."""
+    """
+    One tools/call, as the MCP SDK runs it: the verified token in context, and the tool's Context. ``sent``
+    is the call's params as mcp 2 keeps them on the request context; without them, as mcp 1, there is none.
+    """
 
-    def __init__(self, issuer: MockIssuer, session: Any = None, session_id: str | None = "s81") -> None:
+    def __init__(
+        self,
+        issuer: MockIssuer,
+        session: Any = None,
+        session_id: str | None = "s81",
+        sent: dict[str, Any] | None = None,
+    ) -> None:
         self.issuer = issuer
         headers = {"mcp-session-id": session_id} if session_id else {}
         self.ctx = SimpleNamespace(headers=headers, request_id="17", session=session)
+        if sent is not None:
+            self.ctx.request_context = SimpleNamespace(method="tools/call", params=sent, request_id=17)
 
     async def __call__(self, tool: Any, **arguments: Any) -> Any:
         rs = make_rs(self.issuer)
@@ -446,8 +457,12 @@ class TestToolDecisions:
         async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
             return "paid"
 
-        with pytest.raises(tool_error(), match="no MCP session id"):
+        with pytest.raises(tool_error()) as err:
             await PaidCall(issuer, session_id=None)(pay_invoice, invoice_id="inv_42", amount=12)
+        assert str(err.value) == (
+            'The tool "pay_invoice" was not run: it has no transaction id (transaction_id_required); call again with'
+            " an idempotency_key argument."
+        )
         assert api.calls == []
 
         mapped = ToolDecisions(
@@ -468,6 +483,125 @@ class TestToolDecisions:
 
         await PaidCall(issuer, session_id=None)(pay_with_key, key="k1")
         assert api.bodies("/v1/decisions")[0]["transaction_id"] == "pay:k1"
+
+    async def test_the_call_is_the_tool_and_its_arguments_as_sent(self, issuer: MockIssuer) -> None:
+        from pontive import call_digest, details_digest
+        from tests.test_decisions import FakeAuthz
+
+        api = FakeAuthz()
+
+        @paid_tools(api)
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context, memo: str = "") -> str:
+            return "paid"
+
+        # mcp 2 keeps the params as sent: the amount a string, the memo left out, an idempotency_key.
+        sent = {"invoice_id": "inv_42", "amount": "12", "idempotency_key": "idem_7"}
+        call = PaidCall(issuer, sent={"name": "pay_invoice", "arguments": sent})
+        assert await call(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
+        # The params of another tool are not this call's: its own arguments are, as mcp 1 gives no others.
+        other = PaidCall(issuer, sent={"name": "other", "arguments": sent})
+        assert await other(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
+        first, second = api.bodies("/v1/decisions")
+        assert (first["transaction_id"], first["call_digest"]) == ("idem_7", call_digest("pay_invoice", sent))
+        assert first["approval"]["details_digest"] == details_digest(sent)
+        bound = {"invoice_id": "inv_42", "amount": 12}
+        assert (second["transaction_id"], second["call_digest"]) == ("s81:17", call_digest("pay_invoice", bound))
+
+    @pytest.mark.parametrize(
+        ("code", "why"),
+        [
+            (
+                "idempotency_key_reused",
+                "its idempotency key was already used for a different call (idempotency_key_reused); call again"
+                " with a new key",
+            ),
+            (
+                "idempotency_key_exhausted",
+                "its idempotency key can no longer be replayed (idempotency_key_exhausted); call again with a new key",
+            ),
+        ],
+    )
+    async def test_a_key_billing_will_not_replay_is_the_tools_error(
+        self, issuer: MockIssuer, code: str, why: str
+    ) -> None:
+        from tests.test_decisions import FakeAuthz, error
+
+        api = FakeAuthz()
+        api.decision = lambda body, n: error(422, code)
+        ran: list[str] = []
+
+        @paid_tools(api)
+        async def pay_invoice(invoice_id: str, amount: int, ctx: Context) -> str:
+            ran.append(invoice_id)
+            return "paid"
+
+        with pytest.raises(tool_error()) as err:
+            await PaidCall(issuer)(pay_invoice, invoice_id="inv_42", amount=12)
+        assert str(err.value) == f'The tool "pay_invoice" was not run: {why}.'
+        assert ran == []
+
+    async def test_a_stateless_mcp_server_names_a_call_by_its_idempotency_key(self, issuer: MockIssuer) -> None:
+        from mcp.server.transport_security import TransportSecuritySettings
+        from starlette.testclient import TestClient
+
+        from pontive import call_digest
+        from tests.test_decisions import FakeAuthz
+
+        api = FakeAuthz()
+        rs = make_rs(issuer)
+        server = MCPServer("t", token_verifier=TokenVerifier(rs), auth=auth_settings(rs))
+        ran: list[str] = []
+
+        @server.tool()
+        @paid_tools(api)
+        async def pay_invoice(
+            invoice_id: str, amount: int, ctx: Context, memo: str = "", idempotency_key: str | None = None
+        ) -> str:
+            ran.append(invoice_id)
+            return "paid"
+
+        (listed,) = await server.list_tools()
+        assert listed.input_schema["properties"]["idempotency_key"]["anyOf"][0] == {"type": "string"}
+        app = server.streamable_http_app(
+            stateless_http=True,
+            json_response=True,
+            transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        )
+        token = issuer.access_token(aud=MCP, org_id="org_acme")
+        headers = {
+            "authorization": f"Bearer {token}",
+            "accept": "application/json, text/event-stream",
+            "mcp-protocol-version": "2025-06-18",
+        }
+
+        def call(arguments: dict[str, Any]) -> dict[str, Any]:
+            body = {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": "pay_invoice", "arguments": arguments},
+            }
+            res = client.post("/mcp", json=body, headers=headers)
+            assert res.status_code == 200, res.text
+            result: dict[str, Any] = res.json()["result"]
+            return result
+
+        with TestClient(app, base_url="https://mcp.acme.test") as client:
+            sent = {"invoice_id": "inv_42", "amount": "12", "idempotency_key": "idem_7"}
+            assert call(sent)["isError"] is False
+            refused = call({"invoice_id": "inv_43", "amount": 12})
+        # The MCP SDK puts its own words before a tool error's.
+        assert refused["isError"] is True
+        assert refused["content"][0]["text"] == (
+            'Error executing tool pay_invoice: The tool "pay_invoice" was not run: it has no transaction id'
+            " (transaction_id_required); call again with an idempotency_key argument."
+        )
+        (body,) = api.bodies("/v1/decisions")
+        assert body["transaction_id"] == "idem_7"
+        # The arguments as sent, not as the tool was called with them: "12", and no memo.
+        assert body["call_digest"] == call_digest("pay_invoice", sent)
+        assert body["audience"] == MCP
+        assert ran == ["inv_42"]
 
     async def test_the_mcp_server_sees_the_tools_own_arguments(self, issuer: MockIssuer) -> None:
         from tests.test_decisions import FakeAuthz

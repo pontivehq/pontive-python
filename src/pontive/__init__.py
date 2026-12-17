@@ -7,7 +7,8 @@ Pontive SDK for Python.
 - Agent approvals (pontive-spec 51): :class:`ApprovalRequiredError`, :class:`ApprovalContext`,
   :func:`details_digest`, and :class:`CibaClient` for an agent asking a person first.
 - :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``), with
-  ``client.decisions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56).
+  ``client.decisions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56),
+  which sends :func:`call_digest` of the call it pays for.
 - :class:`Platform` and :class:`AsyncPlatform`: the platform API client (``pontive.platform``).
 - ``pontive.ai``: metered LLM calls through the ``anthropic`` and ``openai`` SDKs, bound per request
   with ``client.ai.from_token(principal).bind(…)`` (pontive-spec 57 §7.3).
@@ -18,7 +19,7 @@ Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, 
 from ._env import PONTIVE_ENV
 from ._management import ClientCredentials, ManagementCredential, management_audience
 from ._version import __version__
-from .approval import ApprovalContext, canonical_json, details_digest
+from .approval import ApprovalContext, call_digest, canonical_json, details_digest
 from .authorization import AccessibleResourcePage, AuthorizationClient, CheckDecision, CheckItem, ResourceRef
 from .ciba import ApprovalToken, BackchannelAuthorization, CibaClient
 from .errors import (
@@ -124,6 +125,7 @@ __all__ = [
     "__version__",
     "ai",
     "bearer_token",
+    "call_digest",
     "canonical_json",
     "details_digest",
     "is_page_navigation",

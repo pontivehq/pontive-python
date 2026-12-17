@@ -6,6 +6,8 @@ The digest is ``sha256:`` and the lowercase hex SHA-256 of the details'
 canonical JSON, per RFC 8785 (JCS): object keys sorted by UTF-16 code units,
 no whitespace, numbers in ECMAScript form (``2500.0`` is ``2500``, ``1e21`` is
 ``1e+21``). Every Pontive SDK digests the same call to the same value.
+:func:`call_digest`, a paid call's ``call_digest`` (pontive-spec 56 §5.1),
+is canonicalized the same way.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import Any
 
 from .errors import APPROVAL_REASONS, ApprovalRequest, ApprovalRequiredError
 
-__all__ = ["ApprovalContext", "canonical_json", "details_digest"]
+__all__ = ["ApprovalContext", "call_digest", "canonical_json", "details_digest"]
 
 
 @dataclass(frozen=True)
@@ -144,6 +146,28 @@ def details_digest(details: Any) -> str:
     """
     data = canonical_json({} if details is None else details).encode("utf-8")
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def call_digest(call: str, arguments: Any = None) -> str:
+    """
+    A paid call's ``call_digest`` (pontive-spec 56 §5.1, 58 §12 finding 1):
+    ``sha256:<hex>`` of the canonical JSON of ``{"call": call, "arguments":
+    arguments}``, canonicalized as :func:`details_digest` is. A replay of a
+    transaction id must send the same, or billing refuses it
+    ``idempotency_key_reused``.
+
+    ``call`` is a tool's name, ``"pay_invoice"``, or a route's method in
+    uppercase, a space and its path template from the server's root, each
+    path parameter written ``{name}``: ``"POST /v1/invoices/{id}/pay"``.
+    ``arguments`` are a tool's arguments as sent, or a route's details: by
+    default ``{"path": {name: value}, "query": {name: [values]}}``. None
+    digests as ``{}``. Raises ``ValueError`` for an empty ``call``, and as
+    :func:`canonical_json` does for what JSON cannot hold.
+    """
+    if not isinstance(call, str) or not call:
+        raise ValueError("pontive: a call digest needs the call: the tool's name, or the route's method and template")
+    document = {"call": call, "arguments": {} if arguments is None else arguments}
+    return "sha256:" + hashlib.sha256(canonical_json(document).encode("utf-8")).hexdigest()
 
 
 # --- answers ------------------------------------------------------------------------

@@ -56,10 +56,18 @@ held lines, the worst case, as soon as it returns, not left to expire at
 them while they block the balance; one that raises, or returns an error
 result, releases its hold.
 
-The transaction id is the MCP session id and the request id, stable across
-the transport's retries of one call. An approval asks the client to open the
-approval page, as :func:`require_tool` does; a refusal is the tool's error,
-naming the reason and never the explanation.
+The call a decision pays for is the tool's name and its arguments as sent,
+whose digest it sends as ``call_digest``. The transaction id is the map's,
+else the call's ``idempotency_key`` argument when it is a string, else the
+MCP session id and the request id, stable across the transport's retries of
+one call (pontive-spec 56 §6.2, 58 §12 finding 3). A stateless server has no
+session id, so there a call with neither is a tool error asking for an
+``idempotency_key``: declare one, a string, in a paid tool's input schema. A
+key billing will not replay, another call's or one replayed too late or too
+often, is a tool error saying the call was not run and needs a new key. An
+approval asks the client to open the approval page, as :func:`require_tool`
+does; a refusal is the tool's error, naming the reason and never the
+explanation.
 
 **Approval gates.** A tool whose scope is in the token's ``approval_scopes``
 needs a person's approval. :func:`require_tool` makes the action check; while
@@ -95,15 +103,21 @@ from .errors import (
     AuthorizationRefusedError,
     BearerError,
     EntitlementRefusedError,
+    TransactionIdRequiredError,
 )
 from .management import (
+    IDEMPOTENCY_KEY_ARGUMENT,
     AsyncDecisionHold,
     AsyncDecisions,
     AuthorizationUnavailableError,
+    DecisionCall,
     DecisionHoldLine,
     EntitlementUnavailableError,
+    IdempotencyKeyExhaustedError,
+    IdempotencyKeyReusedError,
     RateLimitError,
     SettleLine,
+    tool_transaction_id,
 )
 from .management._usage import PropertyValue, Quantity
 from .resource_server import Principal, ResourceServer
@@ -308,8 +322,9 @@ class ToolDecision:
     customer_id: Arg[str] | None = None
     hold_ttl: int | None = None
     estimate_margin: Quantity | None = None
-    #: The call's transaction id, for a transport with no session id (stateless HTTP, stdio).
-    transaction_id: Callable[[Mapping[str, Any]], str] | None = None
+    #: The call's transaction id, which wins over the ``idempotency_key`` argument and the session; None or
+    #: ``""`` gives none.
+    transaction_id: Callable[[Mapping[str, Any]], str | None] | None = None
 
     def __post_init__(self) -> None:
         if (self.feature is None) == (self.lines is None):
@@ -374,20 +389,46 @@ def _session_id(ctx: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _transaction_id(entry: ToolDecision, ctx: Any, arguments: Mapping[str, Any]) -> str:
-    if entry.transaction_id is not None:
-        return entry.transaction_id(arguments)
-    session = _session_id(ctx)
+def _request_context(ctx: Any) -> Any:
+    try:
+        return getattr(ctx, "request_context", None)
+    except ValueError:  # the MCP SDK's Context outside a request
+        return None
+
+
+def _request_id(ctx: Any) -> str | int | None:
+    """The JSON-RPC request id, as sent where the MCP SDK keeps it; None when there is none."""
+    request_id = getattr(_request_context(ctx), "request_id", None)
+    if isinstance(request_id, (str, int)) and not isinstance(request_id, bool):
+        return request_id
     try:
         request_id = getattr(ctx, "request_id", None)
     except ValueError:
-        request_id = None
-    if session is None or request_id is None:
-        raise _tool_error(
-            "This paid tool cannot be called here: the transport has no MCP session id to name the call by. "
-            "The server maps a transaction_id for it."
-        )
-    return f"{session}:{request_id}"
+        return None
+    return request_id if isinstance(request_id, (str, int)) and not isinstance(request_id, bool) else None
+
+
+def _sent_arguments(ctx: Any, name: str, bound: Mapping[str, Any]) -> Mapping[str, Any]:
+    """
+    The tool call's arguments as the client sent them, which its ``call_digest``
+    and approval are bound to: the MCP SDK's raw params in mcp 2, before
+    validation fills in defaults or converts a value. Where the SDK keeps none,
+    as mcp 1, the arguments the tool was called with.
+    """
+    rc = _request_context(ctx)
+    params = getattr(rc, "params", None)
+    if getattr(rc, "method", None) != "tools/call" or not isinstance(params, Mapping) or params.get("name") != name:
+        return bound
+    arguments = params.get("arguments")
+    if arguments is None:
+        return {}
+    return arguments if isinstance(arguments, Mapping) else bound
+
+
+def _transaction_id(entry: ToolDecision, ctx: Any, bound: Mapping[str, Any], sent: Mapping[str, Any]) -> str:
+    """The order :func:`~pontive.management.tool_transaction_id` gives: the map's, the argument, the session."""
+    mapped = entry.transaction_id(bound) if entry.transaction_id is not None else None
+    return tool_transaction_id(mapped, sent, _session_id(ctx), _request_id(ctx))
 
 
 _AUTHORIZATION_WHY = {
@@ -443,9 +484,19 @@ def _refusal_text(tool: str, err: Exception, feature: str | None) -> str | None:
     """
     The tool error of a refused paid tool, ``The tool "pay_invoice" was not
     run: …``, naming the reason and never the explanation; None for an error
-    that is not a refusal.
+    that is not a refusal. A transaction id billing will not replay says the
+    call needs a new key, and a call with none asks for an ``idempotency_key``.
     """
-    if isinstance(err, AuthorizationRefusedError):
+    if isinstance(err, TransactionIdRequiredError):
+        why = f"it has no transaction id ({err.code}); call again with an {IDEMPOTENCY_KEY_ARGUMENT} argument"
+    elif isinstance(err, IdempotencyKeyReusedError):
+        why = (
+            "its idempotency key was already used for a different call (idempotency_key_reused); call again with a"
+            " new key"
+        )
+    elif isinstance(err, IdempotencyKeyExhaustedError):
+        why = "its idempotency key can no longer be replayed (idempotency_key_exhausted); call again with a new key"
+    elif isinstance(err, AuthorizationRefusedError):
         why = _authorization_why(err)
     elif isinstance(err, BearerError):
         why = err.description
@@ -468,6 +519,16 @@ class ToolDecisions:
     the tool runs: a consume, or a hold the tool's :func:`report_usage`
     settles, at its held lines when it reports none, and a tool error
     releases. The tool takes the MCP ``Context``.
+
+    The decision pays for the tool's name and its arguments as sent, whose
+    digest it sends as ``call_digest``, and a one-call approval is bound to
+    those arguments. Its transaction id is the map's ``transaction_id``, else
+    the call's ``idempotency_key`` argument when it is a string, else the MCP
+    session id and the request id; a stateless call with none of them is not
+    run, and its tool error asks for an ``idempotency_key``. Declare
+    ``idempotency_key: str | None = None`` in a paid tool's signature, so its
+    input schema offers the argument. The map's functions get the arguments
+    the tool is called with.
     """
 
     def __init__(self, decisions: AsyncDecisions, tools: Mapping[str, ToolDecision]) -> None:
@@ -536,18 +597,23 @@ class ToolDecisions:
         principal = current_principal()
         if principal is None:
             raise _tool_error("No verified caller: the server needs pontive.mcp.TokenVerifier.")
+        sent = _sent_arguments(ctx, name, arguments)
+        try:
+            transaction_id = _transaction_id(entry, ctx, arguments, sent)
+        except TransactionIdRequiredError as err:
+            raise _tool_error(_refusal_text(name, err, None) or str(err)) from None
         options: dict[str, Any] = {
             "permission": entry.permission,
             "resource": _arg(entry.resource, arguments),
-            "transaction_id": _transaction_id(entry, ctx, arguments),
+            "transaction_id": transaction_id,
+            # What a replay of the transaction id must repeat: the tool and its arguments, as sent.
+            "call": DecisionCall(name, sent),
             "event_type": entry.event_type,
             "properties": _arg(entry.properties, arguments),
             "customer_id": _arg(entry.customer_id, arguments),
             "scopes": entry.scopes,
             # A tool call is an action: a one-call approval is bound to its arguments.
-            "approval": ApprovalContext(
-                summary=_arg(entry.summary, arguments), details_digest=details_digest(arguments)
-            ),
+            "approval": ApprovalContext(summary=_arg(entry.summary, arguments), details_digest=details_digest(sent)),
         }
         elicited = False
         while True:

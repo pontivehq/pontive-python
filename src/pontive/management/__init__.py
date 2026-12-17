@@ -10,7 +10,9 @@ their OpenAPI documents. Objects are plain dicts, typed in
 checks and consumes attributed to a verified token (``from_token``), and
 usage sent in batches. So are ``client.decisions.require_and_consume`` and
 ``require_and_hold``, beside the generated ``decide``: a paid call's
-authorization and its consume, or its hold, in one request.
+authorization and its consume, or its hold, in one request, bound to the
+:class:`DecisionCall` it pays for. :func:`tool_transaction_id` is a paid MCP
+tool call's transaction id.
 :func:`actor_limit_reached` reads the actor limit that refused off any check
 or consume, and :func:`metered_limit` a metered feature's limit. A
 transaction id billing will not replay raises
@@ -35,14 +37,17 @@ from ._agents import AgentDefiner, AgentLimitSource, QuantityMode, agent_filter_
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
 from ._decisions import (
+    IDEMPOTENCY_KEY_ARGUMENT,
     AsyncDecisionHold,
     AsyncDecisions,
+    DecisionCall,
     DecisionHold,
     DecisionHoldLine,
     Decisions,
     SettleErrorHandler,
     SettleLine,
     decision_response,
+    tool_transaction_id,
 )
 from ._errors import (
     ActorLimitConflictError,
@@ -94,6 +99,7 @@ from ._usage import (
 )
 
 __all__ = [
+    "IDEMPOTENCY_KEY_ARGUMENT",
     "APIConnectionError",
     "APIError",
     "ActorLimitConflictError",
@@ -122,6 +128,7 @@ __all__ = [
     "ConflictError",
     "ConsumeBusyError",
     "CustomerUnresolvedError",
+    "DecisionCall",
     "DecisionHold",
     "DecisionHoldLine",
     "Decisions",
@@ -160,4 +167,5 @@ __all__ = [
     "metered_limit",
     "secret_key_region",
     "token_attribution",
+    "tool_transaction_id",
 ]

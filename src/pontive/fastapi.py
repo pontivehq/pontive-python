@@ -45,11 +45,15 @@ A paid route, decided before it runs (pontive-spec 56 §6.1)::
         answer = await model(...)
         request.state.usage = [{"feature": "llm_output_tokens", "quantity": answer.output_tokens}]
 
-The transaction id is the ``Idempotency-Key`` header unless you map it. A
-held route settles ``request.state.usage`` once it has answered, whatever it
-answered; with no usage, a route that raises or answers ``400`` or more
-releases the hold, and any other answer settles the held lines, the worst
-case. A refusal answers ``403``, ``402``, ``429`` or ``503`` with
+The transaction id is the ``Idempotency-Key`` header unless you map it. The
+call a decision pays for is the route's, :func:`route_call`: its method and
+path template, ``POST /invoices/{id}/pay``, with its path parameters and
+query, or the ``call_arguments`` you give; a replay of the transaction id for
+another call is ``422`` ``idempotency_key_reused``. A held route settles
+``request.state.usage`` once it has answered, whatever it answered; with no
+usage, a route that raises or answers ``400`` or more releases the hold, and
+any other answer settles the held lines, the worst case. A refusal answers
+``403``, ``402``, ``422``, ``429`` or ``503`` with
 :func:`add_resource_server`'s handlers, which also record the status a route
 answered.
 """
@@ -75,8 +79,11 @@ from .management import (
     AsyncDecisionHold,
     AsyncDecisions,
     AuthorizationUnavailableError,
+    DecisionCall,
     DecisionHoldLine,
     EntitlementUnavailableError,
+    IdempotencyKeyExhaustedError,
+    IdempotencyKeyReusedError,
     RateLimitError,
     decision_response,
 )
@@ -97,6 +104,8 @@ __all__ = [
     "require_and_hold",
     "require_bearer",
     "require_session",
+    "route_arguments",
+    "route_call",
     "to_response",
 ]
 
@@ -249,9 +258,10 @@ def require_bearer(
 class DecisionHTTPException(HTTPException):
     """
     A paid route's refusal as FastAPI's exception (pontive-spec 56 §6.1):
-    ``403`` by authorization or for an approval, ``402`` by billing, ``429``
-    for ``consume_busy`` after its retries, ``503`` when Pontive did not
-    answer. :func:`add_resource_server`'s handler sends :attr:`response` as it is.
+    ``403`` by authorization or for an approval, ``402`` by billing, ``422``
+    for a transaction id billing will not replay, ``429`` for
+    ``consume_busy`` after its retries, ``503`` when Pontive did not answer.
+    :func:`add_resource_server`'s handler sends :attr:`response` as it is.
     """
 
     def __init__(self, error: Exception, response: AuthResponse) -> None:
@@ -269,6 +279,78 @@ def _idempotency_key(request: Request) -> str | None:
     return request.headers.get("idempotency-key")
 
 
+def _route_path(scope: Scope) -> str:
+    """The path the router matched a route against: the request's, below the prefix of the mounts it is in."""
+    path: str = scope["path"]
+    root: str = scope.get("root_path", "")
+    if root and path.startswith(root) and (len(path) == len(root) or path[len(root)] == "/"):
+        return path[len(root) :]
+    return path
+
+
+def _route_template(request: Request) -> tuple[str, Any]:
+    """The matched route's path template from the server's root, each parameter written ``{name}``, and the route."""
+    route = request.scope.get("route")
+    template = getattr(route, "path_format", None)
+    if not isinstance(template, str) or not template.startswith("/"):
+        raise RuntimeError(
+            "pontive: the request matched no route, so the call has no path template: call route_call from a route"
+        )
+    # The prefix of the mounts the route is in: the root path they added, past the server's own.
+    root: str = request.scope.get("root_path", "")
+    app_root: str = request.scope.get("app_root_path", root)
+    prefix = root[len(app_root) :] if root.startswith(app_root) else ""
+    return prefix + template, route
+
+
+def route_arguments(request: Request) -> dict[str, Any]:
+    """
+    A route's details as a call digests them by default (pontive-spec 56
+    §5.1): ``{"path": {name: value}, "query": {name: [values]}}``, each path
+    parameter of the route's template as the request sent it, percent-decoded
+    and unconverted, and the query decoded as
+    ``application/x-www-form-urlencoded``, ``+`` a space and a blank value
+    kept as ``""``, each name's values in the order they came. Both members
+    are always there, ``{}`` when empty.
+    """
+    _, route = _route_template(request)
+    convertors: Mapping[str, Any] = getattr(route, "param_convertors", None) or {}
+    regex = getattr(route, "path_regex", None)
+    match = regex.match(_route_path(request.scope)) if regex is not None else None
+    raw = match.groupdict() if match is not None else {}
+    path: dict[str, str] = {}
+    for name, convertor in convertors.items():
+        value = raw.get(name)
+        if not isinstance(value, str):
+            given = request.path_params.get(name)
+            value = given if isinstance(given, str) else convertor.to_string(given)
+        path[name] = value
+    query: dict[str, list[str]] = {}
+    for name, value in request.query_params.multi_items():
+        query.setdefault(name, []).append(value)
+    return {"path": path, "query": query}
+
+
+def route_call(request: Request, arguments: Any = None) -> DecisionCall:
+    """
+    The call an HTTP request makes, by its route (pontive-spec 56 §5.1, 58
+    §12 finding 1): its method in uppercase, a space, and the matched route's
+    path template from the server's root, a mount's prefix included, with each
+    parameter written ``{name}``: ``{id}`` and ``{id:path}`` alike, as OpenAPI
+    and Pontive Tollgate's map write it. ``arguments`` default to
+    :func:`route_arguments`, None included; pass your own to bind a replay to
+    more of the call, such as its body. :func:`require_and_consume` and
+    :func:`require_and_hold` send it, and so may a route that calls
+    ``client.decisions`` itself::
+
+        await client.decisions.require_and_consume(principal, ..., call=route_call(request))
+    """
+    template, _ = _route_template(request)
+    return DecisionCall(
+        f"{request.method.upper()} {template}", route_arguments(request) if arguments is None else arguments
+    )
+
+
 async def _decision_options(
     request: Request,
     rs: ResourceServer,
@@ -282,6 +364,7 @@ async def _decision_options(
     scopes: Sequence[str],
     summary: Any,
     details: Callable[[Request], Any] | None,
+    call_arguments: Callable[[Request], Any] | None,
 ) -> tuple[Principal, dict[str, Any]]:
     principal = getattr(request.state, "principal", None)
     if not isinstance(principal, Principal):
@@ -300,6 +383,11 @@ async def _decision_options(
         "customer_id": _arg(customer_id, request),
         "scopes": scopes,
     }
+    arguments = None
+    if call_arguments is not None:
+        given_arguments = call_arguments(request)
+        arguments = await given_arguments if inspect.isawaitable(given_arguments) else given_arguments
+    options["call"] = route_call(request, arguments)
     if summary is not None or details is not None:
         digest = None
         if details is not None:
@@ -329,6 +417,7 @@ def require_and_consume(
     scopes: Sequence[str] = (),
     summary: str | Callable[[Request], str] | None = None,
     details: Callable[[Request], Any] | None = None,
+    call_arguments: Callable[[Request], Any] | None = None,
 ) -> Callable[[Request], Awaitable[Decision]]:
     """
     A dependency that holds a route to one paid decision, as
@@ -340,7 +429,12 @@ def require_and_consume(
     Any option but ``permission`` and ``feature`` may be a function of the
     request. ``summary`` is what an approver sees, and ``details`` (it may be
     async, as ``Request.json``) the call's details, whose digest binds a
-    one-call approval to the call. A refusal is a :class:`DecisionHTTPException`.
+    one-call approval to the call. The decision pays for :func:`route_call`,
+    the route's method and path template with its path parameters and query,
+    or with ``call_arguments`` (it may be async) in their place: a replay of
+    the transaction id must repeat them. A refusal is a
+    :class:`DecisionHTTPException`, ``422`` for a transaction id billing will
+    not replay.
     """
 
     async def dependency(request: Request) -> Decision:
@@ -356,6 +450,7 @@ def require_and_consume(
             scopes=scopes,
             summary=summary,
             details=details,
+            call_arguments=call_arguments,
         )
         try:
             decision = await decisions.require_and_consume(
@@ -383,6 +478,7 @@ def require_and_hold(
     scopes: Sequence[str] = (),
     summary: str | Callable[[Request], str] | None = None,
     details: Callable[[Request], Any] | None = None,
+    call_arguments: Callable[[Request], Any] | None = None,
 ) -> Callable[[Request], AsyncIterator[AsyncDecisionHold]]:
     """
     :func:`require_and_consume` for a route priced after it runs: billing
@@ -420,6 +516,7 @@ def require_and_hold(
             scopes=scopes,
             summary=summary,
             details=details,
+            call_arguments=call_arguments,
         )
         try:
             hold = await decisions.require_and_hold(
@@ -521,6 +618,8 @@ _DECISION_ERRORS: tuple[type[Exception], ...] = (
     AuthorizationRefusedError,
     ApprovalRequiredError,
     EntitlementRefusedError,
+    IdempotencyKeyReusedError,
+    IdempotencyKeyExhaustedError,
     RateLimitError,
     AuthorizationUnavailableError,
     EntitlementUnavailableError,
