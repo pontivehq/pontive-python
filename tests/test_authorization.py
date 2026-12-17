@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from collections.abc import Callable
@@ -95,6 +96,22 @@ class TestCheck:
         assert body["subject"] == {"type": "token", "id": "the.access.token"}
         assert "user_1" not in json.dumps(body)
         assert "the.access.token" not in str(authz.calls[0][2].url)
+
+    async def test_a_check_by_token_names_the_api_the_token_was_verified_for(self) -> None:
+        # pontive-spec 58 §12 finding 2: Pontive refuses a token minted for another API too.
+        authz = Authz(
+            lambda p, b: httpx.Response(200, json={"results": []} if p.endswith("/resource") else {"decision": True})
+        )
+        delegated = dataclasses.replace(DELEGATED, audience="https://api.acme.test")
+        assert await client(authz).acheck(delegated, "doc:read", ResourceRef("doc", "d"))
+        own = dataclasses.replace(principal(), audience="https://api.acme.test")
+        assert client(authz).check(own, "doc:read", ResourceRef("doc", "d"), approval=ApprovalContext())
+        client(authz).list_accessible(delegated, resource_type="doc", permission="doc:read")
+        token = {"type": "token", "id": "the.access.token", "properties": {"audience": "https://api.acme.test"}}
+        assert [call[1]["subject"] for call in authz.calls] == [token, token, token]
+        # By subject, the audience is not sent: Pontive reads no token.
+        client(authz).check(own, "doc:read", ResourceRef("doc", "d"))
+        assert authz.calls[-1][1]["subject"] == {"type": "user", "id": "user_1"}
 
     def test_hosts(self) -> None:
         assert authz_url_for("https://api.us.pontive.com/v1") == "https://authz.us.pontive.com"

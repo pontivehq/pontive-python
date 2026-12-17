@@ -264,7 +264,10 @@ authz.filter_accessible(principal, chunks, lambda c: c.doc_id, resource_type="do
 ```
 
 A delegated principal is checked by token, as the user-and-agent pair; anything
-else by subject. A denial is `False`; a refused request raises
+else by subject. A check by token names the API the token was verified for,
+`principal.audience`, the resource server's `resource`, as
+`subject.properties.audience`, so Pontive refuses a token minted for another
+API of the instance too. A denial is `False`; a refused request raises
 `AuthorizationError` with `status` and `code`. An action a person must approve
 first raises `ApprovalRequiredError` (below); `check_batch` answers it per
 item (`CheckDecision`, falsy, with `.approval`), and `filter_accessible` leaves

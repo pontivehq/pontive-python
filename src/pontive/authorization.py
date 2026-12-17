@@ -8,7 +8,10 @@ Pass the :class:`~pontive.Principal` the resource server verified, never an id
 you took from it. For a delegated principal (an agent acting for a user) the
 client sends the raw token, and Pontive answers for the intersection of the
 user and the agent. Checking by ``principal.sub`` would answer for the user
-alone, wider than the agent may act; this client never does that.
+alone, wider than the agent may act; this client never does that. A check by
+token names the API the token was verified for, ``principal.audience``, as
+``subject.properties.audience``, so Pontive refuses a token minted for another
+API of the instance too (pontive-spec 58 §12 finding 2).
 
 **Scopes.** Pontive does not interpret scopes in a check. Pass ``scopes`` and
 the answer is allowed only when the token was granted every one of them. They
@@ -164,13 +167,18 @@ def _evaluation(item: CheckItem) -> dict[str, Any]:
     return {"action": {"name": item.permission}, "resource": {"type": item.resource.type, "id": item.resource.id}}
 
 
-def _subject(principal: Principal, by_token: bool = False) -> dict[str, str]:
+def _subject(principal: Principal, by_token: bool = False) -> dict[str, Any]:
     # The token for a delegated principal, which Pontive evaluates as the
     # (user, agent) pair; the principal by its kind and id otherwise. An
     # action check always goes by token: a third-party client's call is gated
-    # only when Pontive sees its token (pontive-spec 51 §5.1).
+    # only when Pontive sees its token (pontive-spec 51 §5.1). A token goes
+    # with the API's identifier it was verified for, so Pontive refuses a
+    # token minted for another API too (pontive-spec 58 §12 finding 2).
     if by_token or principal.is_delegated:
-        return {"type": "token", "id": principal.token}
+        subject: dict[str, Any] = {"type": "token", "id": principal.token}
+        if principal.audience:
+            subject["properties"] = {"audience": principal.audience}
+        return subject
     return {"type": principal.kind, "id": principal.sub}
 
 

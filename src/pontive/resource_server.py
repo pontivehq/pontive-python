@@ -134,6 +134,11 @@ class Principal:
     #: The third-party app the token was issued to, when it was one. A token a service account relayed
     #: through the resource-server exchange keeps the subject token's.
     third_party_client: ThirdPartyClient | None = None
+    #: The API's identifier the token was verified for: the resource server's ``resource``, which the
+    #: token's ``aud`` holds. A check by token sends it as ``subject.properties.audience`` and a decision
+    #: as ``audience``, so Pontive refuses a token minted for another API too (pontive-spec 58 §12
+    #: finding 2). None for a principal built by hand, which sends none.
+    audience: str | None = None
 
     def has_scopes(self, *scopes: str) -> bool:
         return all(s in self.scopes for s in scopes)
@@ -489,6 +494,7 @@ class ResourceServer:
             approval_permissions=tuple(string_list(payload.get("approval_permissions"))),
             approval_scopes=tuple(string_list(payload.get("approval_scopes"))),
             third_party_client=_third_party_client(payload.get("third_party_client")),
+            audience=self.resource,
         )
 
         self._warn_unknown_scopes(principal.scopes)

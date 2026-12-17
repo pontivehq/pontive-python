@@ -49,6 +49,8 @@ class TestVerify:
         assert p.claims["legacy_user_id"] == "u9"
         assert not p.is_delegated
         assert p.actor is None
+        # The API the token was verified for, which a check by token and a decision name.
+        assert p.audience == RESOURCE
 
     async def test_async_twin(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer)
@@ -542,7 +544,7 @@ class TestApprovalPermissions:
         assert rs.verify_token(token, permissions=["invoice:pay"]).org_id == "org_1"
         assert pdp.auth == [f"Bearer {SECRET_KEY}"]
         assert pdp.bodies[0] == {
-            "subject": {"type": "token", "id": token},
+            "subject": {"type": "token", "id": token, "properties": {"audience": RESOURCE}},
             "action": {"name": "invoice:pay"},
             "resource": {"type": "org", "id": "org_1"},
             "context": {"approval": {}},
@@ -625,7 +627,7 @@ class TestToolGates:
         p = rs.verify_token(token)
         rs.authorize_tool(p, "write_file", {"path": "src/app.ts", "content": "hi"})
         assert pdp.bodies[0] == {
-            "subject": {"type": "token", "id": token},
+            "subject": {"type": "token", "id": token, "properties": {"audience": RESOURCE}},
             "action": {"name": "files:write"},
             "resource": {"type": "sys_api", "id": "api_1"},
             "context": {
