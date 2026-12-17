@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.21.5](https://github.com/pontivehq/pontive-python/compare/v0.21.4...v0.21.5) (2026-12-17)
+
+
+### Bug Fixes
+
+* **decisions:** every decision sends its call_digest and audience, answers the replay refusals, and reads a paid tool's idempotency_key ([406bba1](https://github.com/pontivehq/pontive-python/commit/406bba103d76583ca11d719a177e2b1bacb15a1d))
+* **management:** the management client from management-api 25cb80d, and the two replay codes ([5226217](https://github.com/pontivehq/pontive-python/commit/5226217ba9e50e6ea7e5198a7cc62bbe3bdde68e))
+* **resource-server:** a check by token names the API the token was verified for ([8876627](https://github.com/pontivehq/pontive-python/commit/887662753f49716c81e298eb2808a2a5a242b04e))
+* **resource-server:** the tool gate reads the MCP body as received and refuses one read two ways ([e926470](https://github.com/pontivehq/pontive-python/commit/e926470742578fe52861312a41d08a5b1007e9e3))
+
+
+### Documentation
+
+* the README opens with the repository's banner, the image its social preview shows ([31716c6](https://github.com/pontivehq/pontive-python/commit/31716c60455345f9971062285f52822315d0964f))
+
 ## [0.21.4](https://github.com/pontivehq/pontive-python/compare/v0.21.3...v0.21.4) (2026-12-17)
 
 
