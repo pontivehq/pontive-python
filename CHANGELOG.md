@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.4](https://github.com/pontivehq/pontive-python/compare/v0.21.3...v0.21.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* a request's required key is Required, a catalog template reference's key among them, from management-api v1.180.4 ([186bcfd](https://github.com/pontivehq/pontive-python/commit/186bcfda36e860c30cc564c8a0d034688bfdc8aa))
+
 ## [0.21.3](https://github.com/pontivehq/pontive-python/compare/v0.21.2...v0.21.3) (2026-12-17)
 
 
