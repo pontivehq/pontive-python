@@ -24,6 +24,8 @@ from pontive.management import (
     AsyncPontive,
     ConflictError,
     ConsumeBusyError,
+    IdempotencyKeyExhaustedError,
+    IdempotencyKeyReusedError,
     NotFoundError,
     PermissionDeniedError,
     Pontive,
@@ -208,10 +210,12 @@ def test_errors_carry_the_envelope() -> None:
         ("actor_limit_target_invalid", 422, ActorLimitTargetInvalidError, UnprocessableEntityError),
         ("actor_limit_measure_unsupported", 422, ActorLimitMeasureUnsupportedError, UnprocessableEntityError),
         ("consume_busy", 429, ConsumeBusyError, RateLimitError),
+        ("idempotency_key_reused", 422, IdempotencyKeyReusedError, UnprocessableEntityError),
+        ("idempotency_key_exhausted", 422, IdempotencyKeyExhaustedError, UnprocessableEntityError),
     ],
 )
 def test_actor_limit_refusals_are_typed(code: str, status: int, kind: type[APIError], parent: type[APIError]) -> None:
-    """pontive-spec 39, Error Handling: each actor-limit refusal and consume_busy is its own class."""
+    """pontive-spec 39, Error Handling: each actor-limit refusal, consume_busy and the two replay codes is its own class."""
     c, _ = client(
         lambda r, n: reply(status, {"error": {"code": code, "param": "target.actor_id"}}, {"retry-after": "0"})
     )

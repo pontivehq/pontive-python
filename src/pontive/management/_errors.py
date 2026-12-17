@@ -274,6 +274,27 @@ class EffectiveAtBeforeRatesError(UnprocessableEntityError):
     """
 
 
+# --- replays (pontive-spec 56 §5.5, 58 §12 finding 1) -------------------------------
+
+
+class IdempotencyKeyReusedError(UnprocessableEntityError):
+    """
+    422 ``idempotency_key_reused``: the transaction id was first decided for
+    another call, by its ``call_digest``, or for another Customer, event type
+    or attribution. Nothing was consumed or held. The call must not run; a
+    new call needs a new transaction id.
+    """
+
+
+class IdempotencyKeyExhaustedError(UnprocessableEntityError):
+    """
+    422 ``idempotency_key_exhausted``: a replay of the transaction id more than
+    24 hours after its first decision, or past its third replay. Nothing was
+    consumed or held. The call must not run; send it again with a new
+    transaction id.
+    """
+
+
 class AuthorizationUnavailableError(InternalServerError):
     """
     503 ``authorization_unavailable``: a decision's authorization half got no
@@ -328,6 +349,9 @@ _CODE: dict[str, tuple[int, type[APIError]]] = {
     "actor_limit_target_invalid": (422, ActorLimitTargetInvalidError),
     "actor_limit_measure_unsupported": (422, ActorLimitMeasureUnsupportedError),
     "consume_busy": (429, ConsumeBusyError),
+    # A transaction id billing will not replay.
+    "idempotency_key_reused": (422, IdempotencyKeyReusedError),
+    "idempotency_key_exhausted": (422, IdempotencyKeyExhaustedError),
     # Installed-agent limits.
     "installed_agent_limit_reached": (409, InstalledAgentLimitReachedError),
     # The catalog import.

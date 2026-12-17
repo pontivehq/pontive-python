@@ -12,7 +12,10 @@ usage sent in batches. So are ``client.decisions.require_and_consume`` and
 ``require_and_hold``, beside the generated ``decide``: a paid call's
 authorization and its consume, or its hold, in one request.
 :func:`actor_limit_reached` reads the actor limit that refused off any check
-or consume, and :func:`metered_limit` a metered feature's limit.
+or consume, and :func:`metered_limit` a metered feature's limit. A
+transaction id billing will not replay raises
+:class:`IdempotencyKeyReusedError`, first decided for another call, or
+:class:`IdempotencyKeyExhaustedError`, replayed too late or too often.
 
 Agents priced by how many are installed (pontive-spec 57): a subscription's
 quantity mode ``agents`` (:data:`QuantityMode`), an organization's
@@ -59,6 +62,8 @@ from ._errors import (
     CustomerUnresolvedError,
     EffectiveAtBeforeRatesError,
     EntitlementUnavailableError,
+    IdempotencyKeyExhaustedError,
+    IdempotencyKeyReusedError,
     InstalledAgentLimitReachedError,
     InternalServerError,
     NotFoundError,
@@ -125,6 +130,8 @@ __all__ = [
     "EntitlementRefusedError",
     "EntitlementUnavailableError",
     "Entitlements",
+    "IdempotencyKeyExhaustedError",
+    "IdempotencyKeyReusedError",
     "InstalledAgentLimitReachedError",
     "InternalServerError",
     "NotFoundError",
