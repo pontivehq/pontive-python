@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.3](https://github.com/pontivehq/pontive-python/compare/v0.21.2...v0.21.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* EffectiveAtBeforeRatesError, and the README imports a catalog template by reference ([6c01b51](https://github.com/pontivehq/pontive-python/commit/6c01b5186f741391a144d50d19b82ad79c6eae91))
+* the management client from management-api v1.180.3, a catalog template imported by reference ([698e23a](https://github.com/pontivehq/pontive-python/commit/698e23a456792d1c20e41eefd6c369ee306e327e))
+
 ## [0.21.2](https://github.com/pontivehq/pontive-python/compare/v0.21.1...v0.21.2) (2026-12-17)
 
 
