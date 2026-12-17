@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.6](https://github.com/pontivehq/pontive-python/compare/v0.21.5...v0.21.6) (2026-12-17)
+
+
+### Bug Fixes
+
+* **decisions:** a paid MCP tool's session fallback transaction id hashes the session id ([2b2502f](https://github.com/pontivehq/pontive-python/commit/2b2502f0872a388ce94bb1046a4ff09fb2fd81a6))
+
 ## [0.21.5](https://github.com/pontivehq/pontive-python/compare/v0.21.4...v0.21.5) (2026-12-17)
 
 
