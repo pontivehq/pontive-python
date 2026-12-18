@@ -38,6 +38,7 @@ from typing import Any, TypeVar, cast
 
 from flask import Flask, Response, abort, current_app, g, request
 from flask import redirect as flask_redirect
+from werkzeug.wrappers import Response as BaseResponse
 
 from .errors import ApprovalRequiredError, BearerError
 from .http import AuthRequest, AuthResponse
@@ -140,15 +141,29 @@ def _here() -> str:
     return request.path + (f"?{query}" if query else "")
 
 
+def _signed_out() -> BaseResponse:
+    """A page load is sent to sign in and back here; anything else gets a ``401``."""
+    if is_page_navigation(_auth_request()):
+        return flask_redirect(_extension().auth.login_path(_here()))
+    response = Response('{"error":"unauthenticated","message":"Sign in to continue."}', 401)
+    response.headers["content-type"] = "application/json"
+    response.headers["cache-control"] = "no-store"
+    return response
+
+
 def login_required(view: F) -> F:
-    """Sends a signed-out browser to sign in, and back here afterwards."""
+    """
+    Lets a signed-in request through. Signed out, a page load is sent to sign
+    in and back here afterwards; anything else (a fetch, a form post) gets a
+    ``401``.
+    """
 
     if inspect.iscoroutinefunction(view):
 
         @functools.wraps(view)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
             if current_session() is None:
-                return flask_redirect(_extension().auth.login_path(_here()))
+                return _signed_out()
             return await view(*args, **kwargs)
 
         return cast("F", async_wrapper)
@@ -156,7 +171,7 @@ def login_required(view: F) -> F:
     @functools.wraps(view)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         if current_session() is None:
-            return flask_redirect(_extension().auth.login_path(_here()))
+            return _signed_out()
         return view(*args, **kwargs)
 
     return cast("F", wrapper)

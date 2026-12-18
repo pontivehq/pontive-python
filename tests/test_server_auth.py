@@ -414,17 +414,26 @@ class TestLogout:
         assert loc.path == "/oauth2/logout"
         assert q == {
             "client_id": CLIENT_ID,
-            "post_logout_redirect_uri": "https://app.acme.test/login",
+            # The home page by default: an app needs no page of its own for it.
+            "post_logout_redirect_uri": "https://app.acme.test/",
             "logout_hint": "sid_1",
         }
         jar.apply(res.set_cookies)
         assert "pontive_session" not in jar.cookies
 
+    def test_lands_where_after_sign_out_path_says(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, after_sign_out_path="/goodbye")
+        jar, _ = sign_in(auth, Tokens(issuer))
+        res = auth.handle(req("/api/auth/logout", jar.header, method="POST"))
+        assert res is not None
+        q = parse_qs(urlsplit(res.header("location") or "").query)
+        assert q["post_logout_redirect_uri"] == ["https://app.acme.test/goodbye"]
+
     def test_without_an_end_session_endpoint(self, issuer: MockIssuer) -> None:
         issuer.end_session = False
         auth = make_auth(issuer)
         res = auth.handle(req("/api/auth/logout"))
-        assert res is not None and res.header("location") == "https://app.acme.test/login"
+        assert res is not None and res.header("location") == "https://app.acme.test/"
 
 
 class TestOrganizations:

@@ -4,15 +4,25 @@ Django adapter.
 Sessions, for a web app::
 
     # settings.py
-    MIDDLEWARE = [..., "pontive.django.PontiveMiddleware"]
+    MIDDLEWARE = [
+        ...,
+        "django.contrib.auth.middleware.AuthenticationMiddleware",
+        "pontive.django.PontiveMiddleware",  # after it: request.user is the Pontive user
+        "django.contrib.auth.middleware.LoginRequiredMiddleware",  # Django 5.1+: every view signed in
+    ]
+    LOGIN_URL = "/api/auth/login"
     PONTIVE = {"base_url": "https://app.acme.com"}  # ServerAuth's options; the rest from PONTIVE_*
 
     # views.py
-    from pontive.django import login_required
+    from django.contrib.auth.decorators import login_not_required
 
-    @login_required
+    @login_not_required
     def home(request):
-        return HttpResponse(f"Hello {request.pontive_session.user.email}")
+        if request.user.is_authenticated:
+            return HttpResponse(f"Hello {request.user.email}")
+
+Without Django's auth, ``pontive.django.login_required`` guards a view, and
+``get_session(request)`` reads the session.
 
 An API that accepts Pontive access tokens::
 
@@ -48,6 +58,7 @@ from .server_auth import RefreshOutcome, ServerAuth, Session, is_page_navigation
 
 __all__ = [
     "PontiveMiddleware",
+    "PontiveUser",
     "get_auth",
     "get_session",
     "login_required",
@@ -117,6 +128,43 @@ def _auth_request(request: HttpRequest) -> AuthRequest:
     return AuthRequest(request.method or "GET", request.build_absolute_uri(), dict(request.headers))
 
 
+class PontiveUser:
+    """
+    The signed-in Pontive user as Django's ``request.user``, so Django's own
+    ``LoginRequiredMiddleware``, ``login_required`` and templates' ``user``
+    see them. Not a model: no database row, and no Django permissions; the
+    session (``.session``) carries the access token and the claims.
+    """
+
+    is_authenticated = True
+    is_anonymous = False
+    is_active = True
+    is_staff = False
+    is_superuser = False
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.id = self.pk = session.user.id
+        self.email = session.user.email or ""
+        self.name = session.user.name or ""
+        self.username = session.user.username or session.user.email or session.user.id
+
+    def get_username(self) -> str:
+        return self.username
+
+    def __str__(self) -> str:
+        return self.username
+
+    def has_perm(self, perm: str, obj: object = None) -> bool:
+        return False
+
+    def has_perms(self, perm_list: Sequence[str], obj: object = None) -> bool:
+        return False
+
+    def has_module_perms(self, app_label: str) -> bool:
+        return False
+
+
 def get_session(request: HttpRequest) -> Session | None:
     """The request's session, or None (``request.pontive_session`` under the middleware)."""
     if hasattr(request, "pontive_session"):
@@ -130,7 +178,9 @@ class PontiveMiddleware:
     routes under ``base_path``, a refresh before every other request with the
     refreshed cookie forwarded to the view (``request.COOKIES``) and set on
     the response, and in browser mode a lapsed page navigation sent through
-    the handshake. The session is ``request.pontive_session``.
+    the handshake. The session is ``request.pontive_session``, and while
+    there is one ``request.user`` is a :class:`PontiveUser` (unless Django's
+    own auth signed someone in): mount it after ``AuthenticationMiddleware``.
     """
 
     sync_capable = True
@@ -172,6 +222,8 @@ class PontiveMiddleware:
             return to_response(AuthResponse.redirect(outcome.handshake))
         request.pontive_session = outcome.session  # type: ignore[attr-defined]
         request._pontive_set_cookies = outcome.set_cookies  # type: ignore[attr-defined]
+        if outcome.session is not None:
+            _set_user(request, outcome.session)
         if outcome.set_cookies:
             # The view reads the refreshed session, not the one the browser sent.
             request.META["HTTP_COOKIE"] = outcome.cookie_header
@@ -185,21 +237,50 @@ class PontiveMiddleware:
         return response
 
 
+def _set_user(request: HttpRequest, session: Session) -> None:
+    """``request.user`` (and Django 5's ``request.auser``) the Pontive user, unless Django's auth signed someone in."""
+    current = getattr(request, "user", None)
+    if current is not None and current.is_authenticated:
+        return
+    user = PontiveUser(session)
+    request.user = user  # type: ignore[assignment]
+
+    async def auser() -> PontiveUser:
+        return user
+
+    request.auser = auser  # type: ignore[assignment]
+
+
+def _signed_out(request: HttpRequest) -> HttpResponseBase:
+    """A page load is sent to sign in and back here; anything else gets a ``401``."""
+    if is_page_navigation(_auth_request(request)):
+        return HttpResponseRedirect(get_auth().login_path(request.get_full_path()))
+    response = HttpResponse(
+        '{"error":"unauthenticated","message":"Sign in to continue."}', status=401, content_type="application/json"
+    )
+    response["cache-control"] = "no-store"
+    return response
+
+
 def login_required(view: F) -> F:
-    """Sends a signed-out browser to sign in, and back here afterwards. Sync and async views."""
+    """
+    Lets a signed-in request through, for sync and async views. Signed out, a
+    page load is sent to sign in and back here afterwards; anything else (a
+    fetch, a form post) gets a ``401``.
+    """
 
     if iscoroutinefunction(view):
 
         async def async_wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
             if get_session(request) is None:
-                return HttpResponseRedirect(get_auth().login_path(request.get_full_path()))
+                return _signed_out(request)
             return await view(request, *args, **kwargs)
 
         return cast("F", functools.wraps(view)(async_wrapper))
 
     def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
         if get_session(request) is None:
-            return HttpResponseRedirect(get_auth().login_path(request.get_full_path()))
+            return _signed_out(request)
         return view(request, *args, **kwargs)
 
     return cast("F", functools.wraps(view)(wrapper))

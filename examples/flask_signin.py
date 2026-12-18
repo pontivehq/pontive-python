@@ -9,7 +9,7 @@ Sign-in for a Flask web app: a confidential app with a server-side session.
     flask --app examples.flask_signin run --port 3000
 
 Register http://localhost:3000/api/auth/callback as a redirect URI and
-http://localhost:3000/login as a post-logout redirect URI on the app.
+http://localhost:3000/ as a post-logout redirect URI on the app.
 """
 
 from __future__ import annotations

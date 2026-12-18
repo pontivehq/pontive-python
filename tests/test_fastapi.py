@@ -151,6 +151,9 @@ class TestSessions:
         client, _ = session_app(issuer)
         assert client.get("/me").json() == {"user": None, "gen": None}
         assert client.get("/private").status_code == 401
+        page = client.get("/private?tab=1", headers={"sec-fetch-mode": "navigate"})
+        assert page.status_code == 302 and location_of(page) == "/api/auth/login?returnTo=%2Fprivate%3Ftab%3D1"
+        assert client.get("/private", headers={"accept": "text/html"}).status_code == 302
         sign_in(client, Tokens(issuer))
         assert client.get("/me").json() == {"user": "user_1", "gen": 1}
         assert client.get("/private").json() == {"email": "ada@example.com"}

@@ -33,4 +33,5 @@ def test_flask_signin() -> None:
     module = importlib.import_module("examples.flask_signin")
     client = module.app.test_client()
     assert client.get("/").status_code == 200
-    assert client.get("/dashboard").headers["Location"] == "/api/auth/login?returnTo=%2Fdashboard"
+    page = client.get("/dashboard", headers={"accept": "text/html"})
+    assert page.headers["Location"] == "/api/auth/login?returnTo=%2Fdashboard"

@@ -10,7 +10,7 @@ django.setup()
 
 import pytest  # noqa: E402
 from django.conf import settings  # noqa: E402
-from django.test import AsyncClient, Client  # noqa: E402
+from django.test import AsyncClient, Client, override_settings  # noqa: E402
 
 from tests.conftest import Clock  # noqa: E402
 from tests.flows import location_of, login_params  # noqa: E402
@@ -39,8 +39,14 @@ def sign_in(client: Client, tokens: Tokens) -> None:
 
 def test_sessions_sync(issuer: MockIssuer, clock: Clock) -> None:
     client = Client()
-    res = client.get("/me", {"x": "1"}, **HOST)
+    res = client.get("/me", {"x": "1"}, HTTP_ACCEPT="text/html", **HOST)
     assert res.status_code == 302 and location_of(res) == "/api/auth/login?returnTo=%2Fme%3Fx%3D1"
+    # Anything but a page load gets a 401, not a redirect.
+    fetched = client.get("/me", HTTP_SEC_FETCH_MODE="cors", **HOST)
+    assert fetched.status_code == 401 and fetched.json() == {
+        "error": "unauthenticated",
+        "message": "Sign in to continue.",
+    }
     tokens = Tokens(issuer, expires_in=120)
     sign_in(client, tokens)
     assert client.get("/me", **HOST).json() == {"user": "user_1", "gen": 1}
@@ -52,7 +58,47 @@ def test_sessions_sync(issuer: MockIssuer, clock: Clock) -> None:
     assert tokens.refreshes() == 1
     out = client.post("/api/auth/logout", **HOST)
     assert out.status_code == 302
-    assert client.get("/me", **HOST).status_code == 302
+    assert client.get("/me", **HOST).status_code == 401
+
+
+LOGIN_REQUIRED = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "pontive.django.PontiveMiddleware",
+    "django.contrib.auth.middleware.LoginRequiredMiddleware",
+]
+
+
+@pytest.mark.skipif(django.VERSION < (5, 1), reason="LoginRequiredMiddleware is Django 5.1's")
+def test_djangos_login_required_middleware_sees_the_pontive_user(issuer: MockIssuer) -> None:
+    with override_settings(MIDDLEWARE=LOGIN_REQUIRED, LOGIN_URL="/api/auth/login"):
+        client = Client()
+        res = client.get("/whoami", **HOST)
+        # Django's own redirect: the SDK's login route reads its "next".
+        assert res.status_code == 302 and location_of(res) == "/api/auth/login?next=/whoami"
+        assert client.get("/public", **HOST).content == b"signed out"
+
+        sign_in(client, Tokens(issuer))
+        assert client.get("/whoami", **HOST).json() == {
+            "id": "user_1",
+            "email": "ada@example.com",
+            "str": "ada@example.com",
+        }
+        assert client.get("/public", **HOST).content == b"signed in"
+
+        client.post("/api/auth/logout", **HOST)
+        assert client.get("/whoami", **HOST).status_code == 302
+
+
+def test_the_pontive_user_has_no_django_permissions() -> None:
+    from pontive import Session
+    from pontive.django import PontiveUser
+    from pontive.server_auth import SessionUser
+
+    user = PontiveUser(Session(user=SessionUser(id="user_1"), access_token="t", expires_at=0, claims={}))
+    assert user.is_authenticated and not user.is_staff and not user.is_superuser
+    assert not user.has_perm("auth.view_user") and not user.has_module_perms("auth")
+    assert str(user) == "user_1"
 
 
 async def test_sessions_async(issuer: MockIssuer) -> None:

@@ -12,7 +12,9 @@ DEBUG = False
 ALLOWED_HOSTS = ["app.acme.test", "testserver"]
 ROOT_URLCONF = "tests.django_urls"
 USE_TZ = True
-INSTALLED_APPS: list[str] = []
+# Django's auth, for the PontiveUser tests (sessions in signed cookies: no database).
+INSTALLED_APPS: list[str] = ["django.contrib.auth", "django.contrib.contenttypes"]
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 MIDDLEWARE = ["django.middleware.csrf.CsrfViewMiddleware", "pontive.django.PontiveMiddleware"]
 
 PONTIVE = ServerAuth(

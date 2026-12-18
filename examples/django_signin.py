@@ -9,7 +9,7 @@ Sign-in for a Django web app, in one file: a confidential app with a server-side
     python examples/django_signin.py runserver 3000
 
 Register http://localhost:3000/api/auth/callback as a redirect URI and
-http://localhost:3000/login as a post-logout redirect URI on the app.
+http://localhost:3000/ as a post-logout redirect URI on the app.
 
 In a real project the settings go in settings.py:
 

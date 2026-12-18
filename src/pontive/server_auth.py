@@ -296,6 +296,7 @@ class ServerAuth:
         redirect_uri: str | None = None,
         sign_in_path: str = "/login",
         after_sign_in_path: str = "/",
+        after_sign_out_path: str = "/",
         prompt: str | None = None,
         cookie_name: str = "pontive_session",
         secure_cookies: bool | None = None,
@@ -342,6 +343,8 @@ class ServerAuth:
         self.redirect_uri = redirect_uri
         self.sign_in_path = sign_in_path
         self.after_sign_in_path = after_sign_in_path
+        #: Where a sign-out lands, registered on the app as a post-logout redirect URI.
+        self.after_sign_out_path = after_sign_out_path
         self.prompt = prompt
         self.cookie_name = cookie_name
         self.secure_cookies = secure_cookies
@@ -432,6 +435,9 @@ class ServerAuth:
     def _to_sign_in(self, request: AuthRequest, error: str | None = None) -> str:
         url = urljoin(self.public_origin(request) + "/", self.sign_in_path)
         return _with_query(url, {"error": error}) if error else url
+
+    def _after_sign_out(self, request: AuthRequest) -> str:
+        return urljoin(self.public_origin(request) + "/", self.after_sign_out_path)
 
     # --- the sealed session (server mode) --------------------------------------------
 
@@ -587,11 +593,11 @@ class ServerAuth:
         # Read before clearing: the session holds the sid the issuer's logout needs.
         stored = self._read_stored(cookies)
         set_cookies = clear_chunked(cookies, self.cookie_name, self._cookie_attrs(request, 0))
-        location = self._to_sign_in(request)
+        location = self._after_sign_out(request)
         try:
             ended = yield from self._oidc.end_session_url(
                 self._client,
-                post_logout_redirect_uri=self._to_sign_in(request),
+                post_logout_redirect_uri=location,
                 session_id=stored.get("sessionId") if stored else None,
             )
             location = ended or location

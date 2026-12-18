@@ -3,16 +3,21 @@ FastAPI (and Starlette) adapter.
 
 Sessions, for a web app::
 
+    from typing import Annotated
+
     from fastapi import Depends, FastAPI
     from pontive import ServerAuth, Session
-    from pontive.fastapi import PontiveMiddleware, get_session
+    from pontive.fastapi import PontiveMiddleware, get_session, require_session
 
     auth = ServerAuth(base_url="https://app.acme.com")  # the rest from PONTIVE_*
     app = FastAPI()
     app.add_middleware(PontiveMiddleware, auth=auth)
 
     @app.get("/")
-    async def home(session: Session | None = Depends(get_session)): ...
+    async def home(session: Annotated[Session | None, Depends(get_session)]): ...
+
+    @app.get("/account")  # signed in only: a page load is sent to sign in, anything else gets a 401
+    async def account(session: Annotated[Session, Depends(require_session)]): ...
 
 An API that accepts Pontive access tokens::
 
@@ -23,7 +28,7 @@ An API that accepts Pontive access tokens::
     add_resource_server(app, rs)  # the metadata routes, and RFC 6750 error bodies
 
     @app.get("/files")
-    async def files(principal: Principal = Depends(require_bearer(rs, scopes=["files:read"]))): ...
+    async def files(principal: Annotated[Principal, Depends(require_bearer(rs, scopes=["files:read"]))]): ...
 
 A paid route, decided before it runs (pontive-spec 56 §6.1)::
 
@@ -204,11 +209,19 @@ def get_session(request: Request) -> Session | None:
 
 
 def require_session(request: Request) -> Session:
-    """A dependency: the request's session, or a ``401``. Redirect pages to ``auth.login_path()`` yourself."""
+    """
+    A dependency: the request's session. Signed out, a page load is sent to
+    sign in and back to the page; anything else (a fetch, a form post) gets a
+    ``401``.
+    """
     session = get_session(request)
-    if session is None:
-        raise HTTPException(status_code=401, detail="sign-in required", headers={"cache-control": "no-store"})
-    return session
+    if session is not None:
+        return session
+    auth: ServerAuth | None = (request.scope.get("state") or {}).get(AUTH_KEY)
+    if auth is not None and is_page_navigation(_auth_request(request.scope)):
+        page = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        raise HTTPException(status_code=302, headers={"location": auth.login_path(page), "cache-control": "no-store"})
+    raise HTTPException(status_code=401, detail="sign-in required", headers={"cache-control": "no-store"})
 
 
 class BearerHTTPException(HTTPException):

@@ -67,8 +67,14 @@ def make_app(issuer: MockIssuer) -> Flask:
 def test_sessions(issuer: MockIssuer, clock: Clock) -> None:
     client = make_app(issuer).test_client()
     base = {"base_url": "https://app.acme.test"}
-    res = client.get("/me?x=1", **base)
+    res = client.get("/me?x=1", headers={"accept": "text/html"}, **base)
     assert res.status_code == 302 and location_of(res) == "/api/auth/login?returnTo=%2Fme%3Fx%3D1"
+    # Anything but a page load gets a 401, not a redirect.
+    fetched = client.get("/me", headers={"sec-fetch-mode": "cors"}, **base)
+    assert fetched.status_code == 401 and fetched.json == {
+        "error": "unauthenticated",
+        "message": "Sign in to continue.",
+    }
     tokens = Tokens(issuer, expires_in=120)
     login = client.get("/api/auth/login?returnTo=/me", **base)
     params = login_params(location_of(login))

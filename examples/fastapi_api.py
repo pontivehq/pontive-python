@@ -15,7 +15,7 @@ Then call it with a token issued for the API:
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI
 
@@ -33,7 +33,9 @@ add_resource_server(app, rs)
 
 
 @app.get("/files")
-async def list_files(principal: Principal = Depends(require_bearer(rs, scopes=["files:read"]))) -> dict[str, Any]:
+async def list_files(
+    principal: Annotated[Principal, Depends(require_bearer(rs, scopes=["files:read"]))],
+) -> dict[str, Any]:
     # Tenant data keys on org_id, never sub. A delegated token (an agent acting
     # for the user) has is_delegated set: check it by token, never by sub alone.
     return {
@@ -47,6 +49,6 @@ async def list_files(principal: Principal = Depends(require_bearer(rs, scopes=["
 
 @app.post("/files")
 async def create_file(
-    principal: Principal = Depends(require_bearer(rs, scopes=["files:write"], permissions=["file:create"])),
+    principal: Annotated[Principal, Depends(require_bearer(rs, scopes=["files:write"], permissions=["file:create"]))],
 ) -> dict[str, Any]:
     return {"created_by": principal.sub}

@@ -66,6 +66,8 @@ holds the token; a call a service account relayed keeps it), and
 ### FastAPI
 
 ```python
+from typing import Annotated
+
 from fastapi import Depends, FastAPI
 from pontive import Principal
 from pontive.fastapi import add_resource_server, require_bearer
@@ -74,7 +76,7 @@ app = FastAPI()
 add_resource_server(app, rs)  # /.well-known/oauth-protected-resource, and RFC 6750 error bodies
 
 @app.get("/files")
-async def files(principal: Principal = Depends(require_bearer(rs, scopes=["files:read"]))):
+async def files(principal: Annotated[Principal, Depends(require_bearer(rs, scopes=["files:read"]))]):
     return {"caller": principal.sub, "organization": principal.org_id}
 ```
 
@@ -156,12 +158,14 @@ export PONTIVE_SESSION_SECRET=$(python -c "import secrets; print(secrets.token_u
 ```
 
 Register `https://<your origin>/api/auth/callback` as a redirect URI and
-`https://<your origin>/login` as a post-logout redirect URI on the app. Sign-in
+`https://<your origin>/` as a post-logout redirect URI on the app (`after_sign_out_path`). Sign-in
 starts at `/api/auth/login?returnTo=/somewhere`, sign-out at `/api/auth/logout`.
 
 ### FastAPI (or any Starlette app)
 
 ```python
+from typing import Annotated
+
 from fastapi import Depends, FastAPI
 from pontive import ServerAuth, Session
 from pontive.fastapi import PontiveMiddleware, get_session, require_session
@@ -171,8 +175,13 @@ app = FastAPI()
 app.add_middleware(PontiveMiddleware, auth=auth)
 
 @app.get("/")
-async def home(session: Session | None = Depends(get_session)):
+async def home(session: Annotated[Session | None, Depends(get_session)]):
     return {"email": session.user.email if session else None}
+
+@app.get("/account")
+async def account(session: Annotated[Session, Depends(require_session)]):
+    # Signed out, a page load is sent to sign in and back; anything else gets a 401.
+    return {"email": session.user.email}
 ```
 
 ### Flask
@@ -193,18 +202,34 @@ def dashboard():
 
 ```python
 # settings.py
-MIDDLEWARE = [..., "pontive.django.PontiveMiddleware"]
+MIDDLEWARE = [
+    ...,
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "pontive.django.PontiveMiddleware",                         # after it
+    "django.contrib.auth.middleware.LoginRequiredMiddleware",   # Django 5.1+: every view signed in
+]
+LOGIN_URL = "/api/auth/login"
 PONTIVE = {"base_url": "https://app.acme.com"}   # ServerAuth's options; the rest from PONTIVE_*
 
 # views.py
-from pontive.django import login_required
+from django.contrib.auth.decorators import login_not_required
 
-@login_required
 def dashboard(request):
-    return HttpResponse(f"Hello {request.pontive_session.user.email}")
+    return HttpResponse(f"Hello {request.user.email}")
+
+@login_not_required
+def home(request):
+    ...
 ```
 
-The middleware is sync and async capable.
+While there is a Pontive session, `request.user` is a `PontiveUser`
+(`is_authenticated`, `id`, `email`, `name`, `username`, and `.session`), so
+Django's `LoginRequiredMiddleware`, `login_required` and templates' `user`
+see the signed-in user; it has no database row and no Django permissions.
+The SDK's routes answer before any view, so none of them needs
+`@login_not_required`. Without Django's auth, `pontive.django.login_required`
+guards a view and `request.pontive_session` is the session. The middleware is
+sync and async capable.
 
 ### The session
 
@@ -243,8 +268,9 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `base_path` | `/api/auth` | Where the routes live |
 | `scopes` | `openid email profile offline_access` | |
 | `redirect_uri` | `{origin}{base_path}/callback` | |
-| `sign_in_path` | `/login` | Failed sign-ins and signed-out users land here |
+| `sign_in_path` | `/login` | Failed sign-ins land here |
 | `after_sign_in_path` | `/` | |
+| `after_sign_out_path` | `/` | Where a sign-out lands; register it as the app's post-logout redirect URI |
 | `cookie_name` | `pontive_session` | |
 | `secure_cookies` | https origin | |
 | `iframe_safe` | `"auto"` | `SameSite=None` on app-builder preview hosts |
