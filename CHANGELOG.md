@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.8](https://github.com/pontivehq/pontive-python/compare/v0.21.7...v0.21.8) (2026-12-18)
+
+
+### Bug Fixes
+
+* **platform:** regenerate from platform-management-api 96d5a47, a workspace has no slug ([bf39b74](https://github.com/pontivehq/pontive-python/commit/bf39b74050fb936012fbf9b443d9395a98f71e74))
+
 ## [0.21.7](https://github.com/pontivehq/pontive-python/compare/v0.21.6...v0.21.7) (2026-12-17)
 
 
