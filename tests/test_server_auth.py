@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
-from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, AuthRequest, ConfigurationError, ServerAuth
+from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Api, AuthRequest, ConfigurationError, ServerAuth
 from pontive.cookies import parse_cookies
 from tests.conftest import Clock
 from tests.issuer import CLIENT_ID, CLIENT_SECRET, ISSUER, SESSION_SECRET, MockIssuer
@@ -253,6 +253,37 @@ class TestSignIn:
         assert cb is not None
         jar.apply(cb.set_cookies)
         assert (await auth.aget_session(jar.header)) is not None
+
+
+class TestApi:
+    def test_names_the_api_and_asks_for_its_scopes(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, api=Api(resource="api://acme", scopes=["read", "write"]))
+        login = auth.handle(req("/api/auth/login"))
+        assert login is not None
+        q = parse_qs(urlsplit(login.header("location") or "").query)
+        assert q["resource"] == ["api://acme"]
+        assert q["scope"][0].split()[-2:] == ["read", "write"]
+
+    def test_each_scope_once(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, scopes="openid read", api=Api(resource="api://acme", scopes=["read"]))
+        assert auth.scopes == "openid read"
+
+    def test_refuses_an_api_with_no_identifier_or_a_bad_scope(self, issuer: MockIssuer) -> None:
+        for api in (Api(resource=None), Api(resource=" "), Api(resource="api://acme", scopes=["read write"])):
+            with pytest.raises(ConfigurationError):
+                make_auth(issuer, api=api)
+
+    def test_a_sign_in_naming_no_api_is_unchanged(self, issuer: MockIssuer) -> None:
+        login = make_auth(issuer).handle(req("/api/auth/login"))
+        assert login is not None
+        assert "resource" not in parse_qs(urlsplit(login.header("location") or "").query)
+
+    def test_browser_mode_accepts_a_token_for_its_api_and_no_other(self, issuer: MockIssuer) -> None:
+        auth = make_auth(
+            issuer, client_secret=None, session_secret=None, api=Api(resource="api://acme", scopes=["read"])
+        )
+        assert auth.get_session(f"{ACCESS_COOKIE}={issuer.access_token(aud='api://acme')}") is not None
+        assert auth.get_session(f"{ACCESS_COOKIE}={issuer.access_token(aud='api://other')}") is None
 
 
 class TestRefresh:

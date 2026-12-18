@@ -124,7 +124,7 @@ class Oidc:
         token: str,
         *,
         issuer: str,
-        audience: str,
+        audience: str | Collection[str],
         expected_issuer: str | None = None,
         typ: str | None = None,
         leeway: float = 0,
@@ -132,7 +132,8 @@ class Oidc:
     ) -> Flow[dict[str, Any]]:
         """
         Verifies a JWT ``issuer`` signed: signature, ``iss`` (the discovery
-        document's, or ``expected_issuer``), ``aud``, ``exp`` and ``nbf``.
+        document's, or ``expected_issuer``), ``aud`` (``audience``, or any of
+        them), ``exp`` and ``nbf``.
         Raises :class:`TokenInvalid` for a bad token; anything else (the
         issuer unreachable) is a :class:`PontiveError`.
         """
@@ -192,6 +193,7 @@ class Oidc:
         prompt: str | None = None,
         organization_id: str | None = None,
         login_hint: str | None = None,
+        resource: str | None = None,
     ) -> Flow[str]:
         disc = yield from self.discover(client.issuer)
         params = {
@@ -210,6 +212,8 @@ class Oidc:
             params["organization_id"] = organization_id
         if login_hint:
             params["login_hint"] = login_hint
+        if resource:
+            params["resource"] = resource
         return _set_query(disc.authorization_endpoint, params)
 
     def token(self, client: ClientAuth, params: Mapping[str, str]) -> Flow[TokenResponse]:

@@ -251,6 +251,19 @@ navigation whose token lapsed through the auth server's session handshake. It
 never refreshes in this mode, so the browser stays the only thing that spends
 the refresh token.
 
+**Calling your API.** An app that calls an API of yours (a registered API)
+signs in for it. Sign-in then sends the API's identifier as the RFC 8707
+`resource`, so `session.access_token` is addressed to the API and refreshed for
+it. One API per sign-in.
+
+```python
+from pontive import Api, ServerAuth
+
+auth = ServerAuth(api=Api(resource=os.environ["PONTIVE_API_IDENTIFIER"], scopes=["read"]))
+
+httpx.get("https://api.acme.com/data", headers={"Authorization": f"Bearer {session.access_token}"})
+```
+
 **Anything else** speaks `AuthRequest`/`AuthResponse`: `auth.handle(request)`
 for the routes, `auth.refresh(request)` before your handler (apply
 `outcome.set_cookies`, forward `outcome.cookie_header`), and
@@ -267,6 +280,7 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `base_url` | `X-Forwarded-*`, then the request | The app's public origin; set it behind a proxy |
 | `base_path` | `/api/auth` | Where the routes live |
 | `scopes` | `openid email profile offline_access` | |
+| `api` | none | `Api(resource=…, scopes=[…])`: the API of yours the app signs in for (below) |
 | `redirect_uri` | `{origin}{base_path}/callback` | |
 | `sign_in_path` | `/login` | Failed sign-ins land here |
 | `after_sign_in_path` | `/` | |

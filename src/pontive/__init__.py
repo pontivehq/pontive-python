@@ -63,6 +63,7 @@ from .resource_server import (
 from .server_auth import (
     ACCESS_COOKIE,
     SESSION_HINT_COOKIE,
+    Api,
     ProviderProps,
     RefreshOutcome,
     ServerAuth,
@@ -78,6 +79,7 @@ __all__ = [
     "SESSION_HINT_COOKIE",
     "SWITCH_ORGANIZATION_ROUTE",
     "AccessibleResourcePage",
+    "Api",
     "ApiScope",
     "ApiScopeTool",
     "ApprovalContext",

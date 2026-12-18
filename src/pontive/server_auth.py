@@ -86,11 +86,29 @@ class SessionUser:
 
 
 @dataclass(frozen=True)
+class Api:
+    """
+    An API of yours the app calls: a registered API (pontive-spec 44), for
+    :class:`ServerAuth`'s ``api``. Sign-in names it as the RFC 8707
+    ``resource`` and asks for its ``scopes`` beside the others, so the
+    session's access token is addressed to it (``aud`` its identifier) and is
+    refreshed for it. Send ``session.access_token`` to the API as
+    ``Authorization: Bearer``. One API per sign-in.
+    """
+
+    #: The API's identifier, exactly as registered, such as ``api://acme``.
+    resource: str | None
+    #: The API's scopes to ask for, such as ``["read"]``.
+    scopes: Collection[str] = ()
+
+
+@dataclass(frozen=True)
 class Session:
     """What :meth:`ServerAuth.get_session` hands the app."""
 
     user: SessionUser
-    #: A valid access token, for calling APIs as this user.
+    #: A valid access token, for calling APIs as this user. Addressed to the API the app signs in
+    #: for (``api``), which accepts it as ``Authorization: Bearer``; without one, to the app itself.
     access_token: str = field(repr=False)
     #: When the access token expires, in seconds since the epoch.
     expires_at: float
@@ -292,6 +310,7 @@ class ServerAuth:
         base_url: str | None = None,
         auth_path: str = "/__pontive",
         scopes: str = DEFAULT_SCOPES,
+        api: Api | None = None,
         base_path: str = "/api/auth",
         redirect_uri: str | None = None,
         sign_in_path: str = "/login",
@@ -338,7 +357,21 @@ class ServerAuth:
         self._session_secret = session_secret or ""
         self.base_url = _origin_of(base_url) if base_url else None
         self.auth_path = trim_slash(auth_path)
-        self.scopes = scopes
+        #: The API sign-in names as its ``resource`` (``api``), or None.
+        self.resource: str | None = None
+        if api is not None:
+            resource = (api.resource or "").strip()
+            if not resource:
+                raise ConfigurationError(
+                    "pontive: api.resource is required, the API's identifier "
+                    "(pass it, or set the variable you read it from)"
+                )
+            for scope in api.scopes:
+                if not scope or any(c.isspace() for c in scope):
+                    raise ConfigurationError(f'pontive: api.scopes holds "{scope}", which is not a scope')
+            self.resource = resource
+        #: The scopes sign-in asks for: ``scopes``, then the API's, each once.
+        self.scopes = " ".join(dict.fromkeys([*scopes.split(), *(api.scopes if api else ())]))
         self.base_path = trim_slash(base_path)
         self.redirect_uri = redirect_uri
         self.sign_in_path = sign_in_path
@@ -523,6 +556,7 @@ class ServerAuth:
             organization_id=query.get("organization_id") or None,
             # Pre-fills the sign-in page with the address the user is expected to sign in with.
             login_hint=query.get("login_hint") or None,
+            resource=self.resource,
         )
         sealed = seal(tx, self._session_secret, TRANSACTION_MAX_AGE)
         cookie = serialize_cookie(self._tx_cookie, sealed, self._cookie_attrs(request, TRANSACTION_MAX_AGE))
@@ -678,8 +712,10 @@ class ServerAuth:
         if not token:
             return None
         try:
+            # Addressed to the app, or to its API when it signs in for one.
+            audiences = [self.client_id, self.resource] if self.resource else self.client_id
             claims = yield from self._oidc.verify(
-                token, issuer=self.issuer, audience=self.client_id, leeway=self.leeway_seconds
+                token, issuer=self.issuer, audience=audiences, leeway=self.leeway_seconds
             )
         except TokenInvalid as err:
             # An expired token is the ordinary case (the handshake renews it); anything else is worth a warning.

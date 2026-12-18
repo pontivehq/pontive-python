@@ -109,7 +109,7 @@ def check_claims(
     payload: Mapping[str, Any],
     *,
     issuer: str | None,
-    audience: str | None,
+    audience: str | Collection[str] | None,
     leeway: float,
     required: Iterable[str] = ("exp",),
 ) -> None:
@@ -121,7 +121,8 @@ def check_claims(
     if audience is not None:
         aud = payload.get("aud")
         auds = [aud] if isinstance(aud, str) else aud if isinstance(aud, list) else []
-        if audience not in auds:
+        wanted = [audience] if isinstance(audience, str) else list(audience)
+        if not any(a in auds for a in wanted):
             raise TokenInvalid('unexpected "aud" claim value')
     current = now()
     for claim in ("exp", "nbf", "iat"):
