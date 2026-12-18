@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.10](https://github.com/pontivehq/pontive-python/compare/v0.21.9...v0.21.10) (2026-12-18)
+
+
+### Bug Fixes
+
+* **server-auth:** sign in for an API of the app's own, so the session's access token calls it ([14ee4b0](https://github.com/pontivehq/pontive-python/commit/14ee4b0f60ba79c788f0b9b1f3591134de25a6b7))
+
 ## [0.21.9](https://github.com/pontivehq/pontive-python/compare/v0.21.8...v0.21.9) (2026-12-18)
 
 
