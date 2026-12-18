@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.9](https://github.com/pontivehq/pontive-python/compare/v0.21.8...v0.21.9) (2026-12-18)
+
+
+### Bug Fixes
+
+* sign-out lands on the home page, Django's request.user, and one signed-out rule ([d2aba25](https://github.com/pontivehq/pontive-python/commit/d2aba25a7cf54df61e28ebbeee517360aa0d811e))
+
 ## [0.21.8](https://github.com/pontivehq/pontive-python/compare/v0.21.7...v0.21.8) (2026-12-18)
 
 
