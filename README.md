@@ -280,7 +280,7 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `base_url` | `X-Forwarded-*`, then the request | The app's public origin; set it behind a proxy |
 | `base_path` | `/api/auth` | Where the routes live |
 | `scopes` | `openid email profile offline_access` | |
-| `api` | none | `Api(resource=…, scopes=[…])`: the API of yours the app signs in for (below) |
+| `api` | none | `Api(resource=…, scopes=[…])`: an API of yours to sign in for, so `session.access_token` is addressed to it (below) |
 | `redirect_uri` | `{origin}{base_path}/callback` | |
 | `sign_in_path` | `/login` | Failed sign-ins land here |
 | `after_sign_in_path` | `/` | |
