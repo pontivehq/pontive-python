@@ -244,8 +244,8 @@ Move the session to another organization with
 cannot make comes back with `?organization_error=not_a_member` and leaves the
 session as it was.
 
-**Without a client secret** (a regular app, or a public oauth app, whose
-browser SDK signs users in), `ServerAuth` runs in browser mode: it reads the
+**Without a client secret** (a public app, `spa` or `native`, whose browser
+SDK signs users in), `ServerAuth` runs in browser mode: it reads the
 access-token cookie the auth server keeps current through the
 [auth proxy](https://www.pontive.com/docs/sdk/auth-proxy), and sends a page
 navigation whose token lapsed through the auth server's session handshake. It

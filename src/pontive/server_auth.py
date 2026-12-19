@@ -7,7 +7,7 @@ Whether ``client_secret`` is set picks the mode, and nothing else does:
 - **Server mode** (a confidential app, with a secret): the server holds the
   whole session in a sealed cookie, signs users in through its own routes,
   and refreshes in middleware. Needs ``session_secret``.
-- **Browser mode** (no secret: a regular app, or a public oauth app): the
+- **Browser mode** (no secret: a public app, ``spa`` or ``native``): the
   browser SDK signs users in and is the only thing that refreshes. The server
   reads the access-token cookie the auth server keeps current through the
   auth proxy, and sends a lapsed page navigation through the auth server's
