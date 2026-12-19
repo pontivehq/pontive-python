@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.19](https://github.com/pontivehq/pontive-python/compare/v0.21.18...v0.21.19) (2026-12-19)
+
+
+### Features
+
+* **provider-tokens:** ProviderTokens releases a user's provider token to an agent or an API's backend ([638c2f4](https://github.com/pontivehq/pontive-python/commit/638c2f47670b0c0d7b466b19e19f3e46ac7ae967))
+
 ## [0.21.18](https://github.com/pontivehq/pontive-python/compare/v0.21.17...v0.21.18) (2026-12-19)
 
 
