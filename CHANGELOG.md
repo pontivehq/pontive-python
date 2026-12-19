@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.20](https://github.com/pontivehq/pontive-python/compare/v0.21.19...v0.21.20) (2026-12-19)
+
+
+### Bug Fixes
+
+* **management:** regenerate from management-api v1.180.25, a connection's clients, a grant's connections and the connection approval action ([4c063e1](https://github.com/pontivehq/pontive-python/commit/4c063e1aee77589c4d8355e3c26cff23e66c2b77))
+
 ## [0.21.19](https://github.com/pontivehq/pontive-python/compare/v0.21.18...v0.21.19) (2026-12-19)
 
 
