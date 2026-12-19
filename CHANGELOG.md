@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.21.16](https://github.com/pontivehq/pontive-python/compare/v0.21.15...v0.21.16) (2026-12-19)
+
+
+### Features
+
+* **resource-filter:** to_sqlalchemy and to_django apply a resource filter in the ORM's own query ([96ae394](https://github.com/pontivehq/pontive-python/commit/96ae39405cf5ad9cedb9278143aea2dec59b61e1))
+
+
+### Bug Fixes
+
+* regenerate from management-api bf64181 and platform-management-api dab8e22 ([4f8661c](https://github.com/pontivehq/pontive-python/commit/4f8661cf2a8a6d4e89f7361964b314e8e2ccdeeb))
+
+
+### Documentation
+
+* regenerated from management-api 429846d, the template preview request names its route ([540d6d1](https://github.com/pontivehq/pontive-python/commit/540d6d147b492360d2775dcd631f960928fa01eb))
+
 ## [0.21.15](https://github.com/pontivehq/pontive-python/compare/v0.21.14...v0.21.15) (2026-12-19)
 
 
