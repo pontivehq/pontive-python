@@ -279,7 +279,7 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `session_secret` | `PONTIVE_SESSION_SECRET` | 32+ characters; rotating it signs everyone out |
 | `base_url` | `X-Forwarded-*`, then the request | The app's public origin; set it behind a proxy |
 | `base_path` | `/api/auth` | Where the routes live |
-| `scopes` | `openid email profile offline_access` | |
+| `scopes` | `openid email profile pontive:me:read pontive:me:manage` | A new app allows these; `offline_access` only if the app allows it (the session bounds the refresh token without it) |
 | `api` | none | `Api(resource=…, scopes=[…])`: an API of yours to sign in for, so `session.access_token` is addressed to it (below) |
 | `redirect_uri` | `{origin}{base_path}/callback` | |
 | `sign_in_path` | `/login` | Failed sign-ins land here |

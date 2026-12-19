@@ -69,7 +69,7 @@ SESSION_HINT_COOKIE = "__Secure-pontive_session_state"
 #: The ``type`` of the message a sign-in popup sends its opener: ``@pontive/oidc-client``'s ``POPUP_MESSAGE_TYPE``.
 POPUP_MESSAGE_TYPE = "pontive:popup-complete"
 
-DEFAULT_SCOPES = "openid email profile offline_access"
+DEFAULT_SCOPES = "openid email profile pontive:me:read pontive:me:manage"
 DEFAULT_ACCESS_TTL_SECONDS = 900
 TRANSACTION_MAX_AGE = 600
 SEVEN_DAYS = 7 * 24 * 60 * 60

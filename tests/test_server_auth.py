@@ -165,7 +165,7 @@ class TestSignIn:
         assert q["response_type"] == "code"
         assert q["code_challenge_method"] == "S256"
         assert q["redirect_uri"] == "https://app.acme.test/api/auth/callback"
-        assert q["scope"] == "openid email profile offline_access"
+        assert q["scope"] == "openid email profile pontive:me:read pontive:me:manage"
         assert (q["organization_id"], q["login_hint"]) == ("org_1", "a@b.c")
         tx = login.set_cookies[0]
         assert tx.startswith("pontive_session_tx=") and "HttpOnly" in tx and "SameSite=Lax" in tx and "Secure" in tx
