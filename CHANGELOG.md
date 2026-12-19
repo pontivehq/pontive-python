@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.18](https://github.com/pontivehq/pontive-python/compare/v0.21.17...v0.21.18) (2026-12-19)
+
+
+### Bug Fixes
+
+* **management:** regenerate from management-api 585a479, an app's connections and a user's connected accounts ([93d8887](https://github.com/pontivehq/pontive-python/commit/93d88873af300ff8e0804d4463b71ebd1ef79d64))
+
 ## [0.21.17](https://github.com/pontivehq/pontive-python/compare/v0.21.16...v0.21.17) (2026-12-19)
 
 
