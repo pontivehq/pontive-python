@@ -59,6 +59,7 @@ from .preview_hosts import (
     preview_callback_redirect_uri,
 )
 from .seal import seal, unseal
+from .sign_in_error import SIGN_IN_ERROR_ROUTE, sign_in_error_code, sign_in_error_page
 
 _logger = logging.getLogger("pontive")
 
@@ -313,7 +314,7 @@ class ServerAuth:
         api: Api | None = None,
         base_path: str = "/api/auth",
         redirect_uri: str | None = None,
-        sign_in_path: str = "/login",
+        sign_in_path: str | None = None,
         after_sign_in_path: str = "/",
         after_sign_out_path: str = "/",
         prompt: str | None = None,
@@ -374,7 +375,11 @@ class ServerAuth:
         self.scopes = " ".join(dict.fromkeys([*scopes.split(), *(api.scopes if api else ())]))
         self.base_path = trim_slash(base_path)
         self.redirect_uri = redirect_uri
-        self.sign_in_path = sign_in_path
+        # Named, the app's own sign-in page: its failed sign-ins land there with
+        # ?error=. Not named (an app that signs in on the hosted page), they land
+        # on the SDK's error page, since such an app has no /login.
+        self.sign_in_path = sign_in_path or "/login"
+        self._own_sign_in_page = sign_in_path is not None
         self.after_sign_in_path = after_sign_in_path
         #: Where a sign-out lands, registered on the app as a post-logout redirect URI.
         self.after_sign_out_path = after_sign_out_path
@@ -468,6 +473,23 @@ class ServerAuth:
     def _to_sign_in(self, request: AuthRequest, error: str | None = None) -> str:
         url = urljoin(self.public_origin(request) + "/", self.sign_in_path)
         return _with_query(url, {"error": error}) if error else url
+
+    def _login_url(self, request: AuthRequest, return_to: str | None = None) -> str:
+        url = f"{self.public_origin(request)}{self.base_path}/login"
+        return _with_query(url, {"returnTo": return_to}) if return_to else url
+
+    def _failed_sign_in(self, request: AuthRequest, error: str, tx: dict[str, Any] | None) -> str:
+        """
+        Where a failed sign-in lands: the app's sign-in page when it named one,
+        else the SDK's error page, since an app that signs in on the hosted page
+        has no ``/login``.
+        """
+        if self._own_sign_in_page:
+            return self._to_sign_in(request, error)
+        query = {"error": sign_in_error_code(error)}
+        if tx and tx.get("returnTo"):
+            query["returnTo"] = str(tx["returnTo"])
+        return _with_query(f"{self.public_origin(request)}{self.base_path}/{SIGN_IN_ERROR_ROUTE}", query)
 
     def _after_sign_out(self, request: AuthRequest) -> str:
         return urljoin(self.public_origin(request) + "/", self.after_sign_out_path)
@@ -580,13 +602,23 @@ class ServerAuth:
 
         issuer_error = query.get("error")
         if issuer_error:
-            return finish(self._to_sign_in(request, issuer_error))
+            description = query.get("error_description")
+            self._log.warning(
+                "[pontive] sign-in failed: the authorization server answered %s%s",
+                json.dumps(issuer_error),
+                f": {json.dumps(description)}" if description else "",
+            )
+            return finish(self._failed_sign_in(request, issuer_error, tx))
         if not tx or not code or query.get("state") != tx.get("state"):
-            return finish(self._to_sign_in(request, "invalid_state"))
+            self._log.warning(
+                "[pontive] sign-in failed: the callback matched no sign-in in progress here "
+                "(it expired, was used, or began in another browser)"
+            )
+            return finish(self._failed_sign_in(request, "invalid_state", tx))
         # A response forwarded from the hosted preview callback names its issuer (RFC 9207).
         iss = query.get("iss")
         if tx.get("previewCallback") and iss is not None and iss != self.issuer:
-            return finish(self._to_sign_in(request, "invalid_issuer"))
+            return finish(self._failed_sign_in(request, "invalid_issuer", tx))
 
         try:
             redirect_uri = tx.get("redirectUri") or self._redirect_uri(request)
@@ -618,7 +650,7 @@ class ServerAuth:
             set_cookies.extend(self._write_stored(cookies, stored, request))
         except Exception as err:
             self._log.warning("[pontive] sign-in failed: %s", err)
-            return finish(self._to_sign_in(request, "exchange_failed"))
+            return finish(self._failed_sign_in(request, "exchange_failed", tx))
 
         return finish(urljoin(self.public_origin(request) + "/", str(tx.get("returnTo") or "/")))
 
@@ -657,7 +689,9 @@ class ServerAuth:
 
         stored = self._read_stored(cookies)
         if not stored or not stored.get("refreshToken"):
-            return AuthResponse.redirect(self._to_sign_in(request))
+            if self._own_sign_in_page:
+                return AuthResponse.redirect(self._to_sign_in(request))
+            return AuthResponse.redirect(self._login_url(request, return_to))
         if not organization_id:
             return AuthResponse.redirect(back("invalid_request"))
         try:
@@ -787,6 +821,10 @@ class ServerAuth:
             return (yield from self._sign_out(request))
         if route == SWITCH_ORGANIZATION_ROUTE and method in ("GET", "POST"):
             return (yield from self._switch_organization(request))
+        if route == SIGN_IN_ERROR_ROUTE and method == "GET":
+            asked = request.query
+            return_to = safe_path(asked.get("returnTo"), self.after_sign_in_path)
+            return sign_in_error_page(asked.get("error"), self._login_url(request, return_to))
         return None
 
     def _read_flow(self, cookie_header: str | None) -> Flow[Session | None]:

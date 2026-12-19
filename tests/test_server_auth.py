@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 import pytest
@@ -195,13 +195,14 @@ class TestSignIn:
         jar = Jar()
         jar.apply(auth.handle(req("/api/auth/login")).set_cookies)  # type: ignore[union-attr]
         res = auth.handle(req("/api/auth/callback?code=c&state=wrong", jar.header))
-        assert res is not None and res.header("location") == "https://app.acme.test/login?error=invalid_state"
+        assert res is not None
+        assert res.header("location") == "https://app.acme.test/api/auth/error?error=invalid_state&returnTo=%2F"
         assert any(c.startswith("pontive_session_tx=;") for c in res.set_cookies)
 
     def test_issuer_error_and_failed_exchange(self, issuer: MockIssuer, warnings_log: pytest.LogCaptureFixture) -> None:
         auth = make_auth(issuer)
         res = auth.handle(req("/api/auth/callback?error=access_denied"))
-        assert res is not None and res.header("location") == "https://app.acme.test/login?error=access_denied"
+        assert res is not None and res.header("location") == "https://app.acme.test/api/auth/error?error=access_denied"
         tokens = Tokens(issuer)
         jar = Jar()
         login = auth.handle(req("/api/auth/login"))
@@ -210,8 +211,60 @@ class TestSignIn:
         state = parse_qs(urlsplit(login.header("location") or "").query)["state"][0]
         tokens.nonce = "not-the-nonce"
         res = auth.handle(req(f"/api/auth/callback?code=c&state={state}", jar.header))
-        assert res is not None and res.header("location") == "https://app.acme.test/login?error=exchange_failed"
+        assert (
+            res is not None
+            and res.header("location") == "https://app.acme.test/api/auth/error?error=exchange_failed&returnTo=%2F"
+        )
         assert "nonce" in warnings_log.text
+
+    def test_failed_hosted_sign_in_lands_on_the_error_page(
+        self, issuer: MockIssuer, warnings_log: pytest.LogCaptureFixture
+    ) -> None:
+        auth = make_auth(issuer)
+        jar = Jar()
+        login = auth.handle(req("/api/auth/login?returnTo=/projects"))
+        assert login is not None
+        jar.apply(login.set_cookies)
+        state = parse_qs(urlsplit(login.header("location") or "").query)["state"][0]
+        description = "scope not allowed: offline_access <b>x</b>"
+        res = auth.handle(
+            req(
+                f"/api/auth/callback?error=invalid_scope&error_description={quote(description)}&state={state}",
+                jar.header,
+            )
+        )
+        assert res is not None
+        assert res.header("location") == "https://app.acme.test/api/auth/error?error=invalid_scope&returnTo=%2Fprojects"
+        assert '"invalid_scope": "scope not allowed: offline_access <b>x</b>"' in warnings_log.text
+
+        page = auth.handle(req("/api/auth/error?error=invalid_scope&returnTo=%2Fprojects"))
+        assert page is not None and page.status == 400
+        assert page.header("content-type") == "text/html; charset=utf-8"
+        assert "default-src 'none'" in (page.header("content-security-policy") or "")
+        assert "This app can't sign you in right now. Contact support." in page.text
+        assert "Error code: invalid_scope" in page.text
+        assert 'href="https://app.acme.test/api/auth/login?returnTo=%2Fprojects"' in page.text
+        assert "offline_access" not in page.text
+
+    def test_error_page_words_by_code_and_shows_no_unknown_shape(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+
+        def text(query: str) -> str:
+            page = auth.handle(req(f"/api/auth/error?{query}"))
+            assert page is not None
+            return page.text
+
+        assert "Access wasn't granted." in text("error=access_denied")
+        assert "The sign-in expired or was started in another tab. Try again." in text("error=invalid_state")
+        assert "Try again in a few minutes." in text("error=temporarily_unavailable")
+        forged = text(f"error={quote('<script>alert(1)</script>')}&returnTo={quote('//evil.example')}")
+        assert "Error code: unknown" in forged
+        assert "<script>" not in forged and "evil.example" not in forged
+
+    def test_failed_sign_in_lands_on_the_apps_own_page_when_it_names_one(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, sign_in_path="/sign-in")
+        res = auth.handle(req("/api/auth/callback?error=access_denied"))
+        assert res is not None and res.header("location") == "https://app.acme.test/sign-in?error=access_denied"
 
     @pytest.mark.parametrize("target", ["https://evil.test/x", "//evil.test", "/\\evil.test"])
     def test_never_returns_to_another_origin(self, issuer: MockIssuer, target: str) -> None:
@@ -496,8 +549,13 @@ class TestOrganizations:
         assert evil is not None and (evil.header("location") or "").startswith("https://app.acme.test/")
 
     def test_signed_out_switch_goes_to_sign_in(self, issuer: MockIssuer) -> None:
-        res = make_auth(issuer).handle(req("/api/auth/switch-organization?organization_id=org_1"))
-        assert res is not None and res.header("location") == "https://app.acme.test/login"
+        res = make_auth(issuer).handle(req("/api/auth/switch-organization?organization_id=org_1&returnTo=/projects"))
+        # No sign-in page of its own: the sign-in route, back where it was.
+        assert res is not None and res.header("location") == "https://app.acme.test/api/auth/login?returnTo=%2Fprojects"
+        res = make_auth(issuer, sign_in_path="/sign-in").handle(
+            req("/api/auth/switch-organization?organization_id=org_1")
+        )
+        assert res is not None and res.header("location") == "https://app.acme.test/sign-in"
 
 
 class TestBuilderPreviews:
@@ -533,7 +591,9 @@ class TestBuilderPreviews:
         jar = Jar()
         jar.apply(auth.handle(req("/api/auth/login?popup=1")).set_cookies)  # type: ignore[union-attr]
         res = auth.handle(req("/api/auth/callback?error=%3C/script%3E%3Cscript%3Ealert(1)", jar.header))
-        assert res is not None and res.text.count("<script") == 2 and "alert" in res.text
+        # Handed back with the code the page may show: the forged one is not it.
+        assert res is not None and res.text.count("<script") == 2 and "alert" not in res.text
+        assert "error=unknown" in res.text
         tokens = Tokens(issuer)
         jar = Jar()
         login = auth.handle(req("/api/auth/login?popup=1&returnTo=/x%3C/script%3E%3Cscript%3Ealert(1)"))
@@ -564,7 +624,7 @@ class TestBuilderPreviews:
         wrong = auth.handle(
             req(f"/api/auth/callback?code=c&state={q['state']}&iss=https://evil", jar.header, origin=origin)
         )
-        assert wrong is not None and (wrong.header("location") or "").endswith("error=invalid_issuer")
+        assert wrong is not None and "error=invalid_issuer" in (wrong.header("location") or "")
         ok = auth.handle(req(f"/api/auth/callback?code=c&state={q['state']}&iss={ISSUER}", jar.header, origin=origin))
         assert ok is not None and ok.status == 302 and ok.header("location") == f"{origin}/x"
         assert tokens.calls[-1]["redirect_uri"] == q["redirect_uri"]

@@ -282,7 +282,7 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `scopes` | `openid email profile pontive:me:read pontive:me:manage` | A new app allows these; `offline_access` only if the app allows it (the session bounds the refresh token without it) |
 | `api` | none | `Api(resource=…, scopes=[…])`: an API of yours to sign in for, so `session.access_token` is addressed to it (below) |
 | `redirect_uri` | `{origin}{base_path}/callback` | |
-| `sign_in_path` | `/login` | Failed sign-ins land here |
+| `sign_in_path` | none | Your own sign-in page: failed sign-ins land there with `?error=`. Without it they land on the SDK's error page, `/api/auth/error`, which says what to do and shows the error's code (the description goes to the log, never the page) |
 | `after_sign_in_path` | `/` | |
 | `after_sign_out_path` | `/` | Where a sign-out lands; register it as the app's post-logout redirect URI |
 | `cookie_name` | `pontive_session` | |
