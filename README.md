@@ -172,7 +172,10 @@ invitation as they sign in or sign up.
 **Sign-in on your own page.** Pontive's sign-in and sign-up widgets work on the
 app's own pages too, with the session still on the server. Give the page's
 provider `auth.provider_props()`: in server mode `mode="server"`, `domain` the
-routes' path (`/api/auth`), `signin_url`, `signup_url`, `issuer` and `scope`. The
+routes' path (`/api/auth`), `signin_url`, `signup_url`, `issuer` and `scope`;
+`.to_dict()` gives them by the provider's own names, for a template to pass as
+JSON (`examples/flask_signin.py` and `examples/django_signin.py` load the
+widgets and the browser SDK from a CDN and do it). The
 widgets then call the auth server's frontend API under `/api/auth/v1/frontend`,
 which the SDK forwards, so the app runs no auth proxy. It binds each flow's start
 to an authorization request it pushes with the client secret (the issuer must

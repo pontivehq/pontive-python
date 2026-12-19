@@ -175,6 +175,20 @@ class TestConfig:
         browser = make_auth(issuer, client_secret=None, auth_path="/auth/")
         assert browser.provider_props() == ProviderProps(app_id=CLIENT_ID, domain="/auth")
 
+    def test_provider_props_by_the_providers_names(self, issuer: MockIssuer) -> None:
+        # What a template hands the page's <pont-provider>, as JSON.
+        assert make_auth(issuer).provider_props().to_dict() == {
+            "appId": CLIENT_ID,
+            "domain": "/api/auth",
+            "mode": "server",
+            "signinUrl": "/login",
+            "signupUrl": "/signup",
+            "issuer": ISSUER,
+            "scope": "openid email profile pontive:me:read pontive:me:manage",
+        }
+        browser = make_auth(issuer, client_secret=None, auth_path="/auth/")
+        assert browser.provider_props().to_dict() == {"appId": CLIENT_ID, "domain": "/auth"}
+
 
 class TestSignIn:
     def test_code_pkce_secret_and_sealed_session(self, issuer: MockIssuer) -> None:

@@ -178,6 +178,24 @@ class ProviderProps:
     #: Server mode: the scopes the SDK signs in with.
     scope: str | None = None
 
+    def to_dict(self) -> dict[str, str]:
+        """
+        The props as the page's ``<pont-provider>`` takes them, by its property
+        names (``appId``, ``signinUrl``, …), the unset ones left out. Give a
+        template them as JSON, escaped for the page: Jinja's
+        ``{{ props | tojson }}``, Django's ``json_script``.
+        """
+        named = {
+            "appId": self.app_id,
+            "domain": self.domain,
+            "mode": self.mode,
+            "signinUrl": self.signin_url,
+            "signupUrl": self.signup_url,
+            "issuer": self.issuer,
+            "scope": self.scope,
+        }
+        return {key: value for key, value in named.items() if value is not None}
+
 
 @dataclass
 class _Pending:
