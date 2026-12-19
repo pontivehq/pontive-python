@@ -207,6 +207,23 @@ class TokenEndpointError(PontiveError):
         self.description = description
 
 
+class PushedAuthorizationError(PontiveError):
+    """A refusal from the pushed authorization request endpoint (RFC 9126 §2.3), carrying its OAuth code."""
+
+    def __init__(self, status: int, code: str, description: str) -> None:
+        super().__init__(f"pushed authorization request {status} {code}: {description}")
+        self.status = status
+        self.code = code
+        self.description = description
+
+
+class PushedAuthorizationUnsupportedError(PontiveError):
+    """The issuer's discovery names no ``pushed_authorization_request_endpoint``."""
+
+    def __init__(self, issuer: str) -> None:
+        super().__init__(f"the issuer {issuer} offers no pushed_authorization_request_endpoint in its discovery")
+
+
 class AuthorizationError(PontiveError):
     """
     A refused authorization request. ``code`` tells "authenticate again"

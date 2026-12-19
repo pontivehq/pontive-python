@@ -62,8 +62,11 @@ _SET_COOKIES = "_pontive_set_cookies"
 
 
 def to_response(response: AuthResponse) -> Response:
-    """A Flask response for one the SDK's core produced."""
+    """A Flask response for one the SDK's core produced, each ``Set-Cookie`` as it was written."""
     out = Response(response.body, status=response.status)
+    if response.header("content-type") is None:
+        # Flask's default would describe a body it did not write (a forwarded 204, a redirect).
+        del out.headers["Content-Type"]
     for name, value in response.headers:
         if name.lower() == "content-type":
             out.headers["Content-Type"] = value
@@ -79,7 +82,8 @@ def _auth_request() -> AuthRequest:
 class Pontive:
     """
     The Flask extension for :class:`~pontive.ServerAuth`: the sign-in routes
-    under ``base_path``, a refresh before every other request, the refreshed
+    under ``base_path`` (the sign-in widget's frontend API among them), a
+    refresh before every other request, the refreshed
     ``Set-Cookie`` headers on its response, and in browser mode a lapsed page
     navigation sent through the handshake. The session is
     :func:`current_session` (``g.pontive_session``).
@@ -102,7 +106,11 @@ class Pontive:
         app.after_request(self._after)
 
     def _route(self, route: str) -> Response:
-        handled = self.auth.handle(_auth_request())
+        req = _auth_request()
+        # Only a request the SDK forwards to the auth server's frontend API: every other body is the app's.
+        if self.auth.forwards_body(req):
+            req.body = request.get_data()
+        handled = self.auth.handle(req)
         if handled is None:
             abort(404)
         return to_response(handled)

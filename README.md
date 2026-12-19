@@ -169,6 +169,19 @@ It can be the app's **Sign-in URL** (`initiate_login_uri`): an invitation's link
 the invitee there with `invite_token`, and the sign-in page's flow accepts the
 invitation as they sign in or sign up.
 
+**Sign-in on your own page.** Pontive's sign-in and sign-up widgets work on the
+app's own pages too, with the session still on the server. Give the page's
+provider `auth.provider_props()`: in server mode `mode="server"`, `domain` the
+routes' path (`/api/auth`), `signin_url`, `signup_url`, `issuer` and `scope`. The
+widgets then call the auth server's frontend API under `/api/auth/v1/frontend`,
+which the SDK forwards, so the app runs no auth proxy. It binds each flow's start
+to an authorization request it pushes with the client secret (the issuer must
+offer pushed authorization requests), keeps the app's own cookies to itself, and
+vouches for the user's address with the secret (`proxy_hops`). The flow ends in a
+code for `/api/auth/callback`, as a hosted sign-in does; a failed one lands on
+`sign_in_path` with `?error=`. Signing out of such a session revokes its refresh
+token rather than visiting the issuer's sign-out page.
+
 ### FastAPI (or any Starlette app)
 
 ```python
@@ -275,7 +288,9 @@ httpx.get("https://api.acme.com/data", headers={"Authorization": f"Bearer {sessi
 **Anything else** speaks `AuthRequest`/`AuthResponse`: `auth.handle(request)`
 for the routes, `auth.refresh(request)` before your handler (apply
 `outcome.set_cookies`, forward `outcome.cookie_header`), and
-`auth.get_session(cookie_header)` anywhere.
+`auth.get_session(cookie_header)` anywhere. Pass the request's body as
+`AuthRequest.body` where `auth.forwards_body(request)` says the SDK needs it,
+and send each of the response's `Set-Cookie` headers exactly as written.
 
 ### Options
 
@@ -290,7 +305,8 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `scopes` | `openid email profile pontive:me:read pontive:me:manage` | A new app allows these; `offline_access` only if the app allows it (the session bounds the refresh token without it) |
 | `api` | none | `Api(resource=…, scopes=[…])`: an API of yours to sign in for, so `session.access_token` is addressed to it (below) |
 | `redirect_uri` | `{origin}{base_path}/callback` | |
-| `sign_in_path` | none | Your own sign-in page: failed sign-ins land there with `?error=`. Without it they land on the SDK's error page, `/api/auth/error`, which says what to do and shows the error's code (the description goes to the log, never the page) |
+| `sign_in_path` | none | Your own sign-in page: failed sign-ins land there with `?error=`. Without it they land on the SDK's error page, `/api/auth/error`, which says what to do and shows the error's code (the description goes to the log, never the page); one that ran on your own page lands on `/login` |
+| `sign_up_path` | `/signup` | Your own sign-up page, for the provider's `signup_url` |
 | `after_sign_in_path` | `/` | |
 | `after_sign_out_path` | `/` | Where a sign-out lands; register it as the app's post-logout redirect URI |
 | `cookie_name` | `pontive_session` | |
@@ -299,6 +315,7 @@ for the routes, `auth.refresh(request)` before your handler (apply
 | `preview_callback` | `"auto"` | The hosted preview callback on builder previews |
 | `session_max_age_seconds` | 7 days | |
 | `refresh_skew_seconds` | 60 | |
+| `proxy_hops` | `PONTIVE_PROXY_HOPS`, else 1 | Proxies in front of your server, each appending to `X-Forwarded-For`: 1 behind one load balancer, 2 behind a CDN and a load balancer. Where the SDK reads the user's address to vouch for it to the auth server |
 | `auth_path` | `/__pontive` | Browser mode: where the auth proxy is mounted |
 | `http_client`, `async_http_client` | the SDK's own | `httpx` clients, e.g. for proxies or tests |
 

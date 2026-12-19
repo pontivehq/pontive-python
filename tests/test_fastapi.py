@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -13,7 +14,7 @@ from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Principal, ResourceServe
 from pontive.fastapi import PontiveMiddleware, add_resource_server, get_session, require_bearer, require_session
 from tests.conftest import Clock
 from tests.flows import location_of, login_params
-from tests.issuer import CLIENT_ID, CLIENT_SECRET, ISSUER, RESOURCE, SESSION_SECRET, MockIssuer
+from tests.issuer import CLIENT_ID, CLIENT_SECRET, FLOW_COOKIE, ISSUER, RESOURCE, SESSION_SECRET, MockIssuer, form_of
 from tests.test_server_auth import Tokens
 
 APP = "https://app.acme.test"
@@ -134,6 +135,10 @@ def session_app(issuer: MockIssuer, **kwargs: Any) -> tuple[TestClient, ServerAu
     async def private(session: Session = Depends(require_session)) -> dict[str, Any]:
         return {"email": session.user.email}
 
+    @app.post("/echo")
+    async def echo(request: Request) -> Response:
+        return Response(await request.body())
+
     return TestClient(app, base_url=APP, follow_redirects=False), auth
 
 
@@ -181,6 +186,47 @@ class TestSessions:
         assert nav.status_code == 302 and location_of(nav).startswith("/__pontive/oauth2/session?")
         fetch = client.get("/me", headers={"sec-fetch-mode": "cors"})
         assert fetch.status_code == 200 and fetch.json()["user"] is None
+
+    def test_embedded_sign_in_carries_the_start_body(self, issuer: MockIssuer) -> None:
+        client, _ = session_app(issuer)
+        tokens = Tokens(issuer)
+        res = client.post(
+            "/api/auth/v1/frontend/authflows/signin/start",
+            json={"app_id": CLIENT_ID, "authorization_request": {"return_to": "/me"}},
+            headers={"sec-fetch-site": "same-origin"},
+        )
+        assert res.status_code == 201 and res.json() == {"state": "signin-view"}
+        assert res.headers.get_list("set-cookie")[0] == FLOW_COOKIE
+        assert json.loads(issuer.start_calls[0].content) == {
+            "app_id": CLIENT_ID,
+            "request_uri": "urn:ietf:params:oauth:request_uri:r1",
+        }
+        pushed = form_of(issuer.par_calls[0])
+        tokens.nonce = pushed["nonce"]
+        cb = client.get(f"/api/auth/callback?code=c&state={pushed['state']}")
+        assert location_of(cb) == f"{APP}/me"
+        assert client.get("/me").json() == {"user": "user_1", "gen": 1}
+
+    def test_forwards_the_frontend_api_with_each_cookie_as_it_was_set(self, issuer: MockIssuer) -> None:
+        client, _ = session_app(issuer)
+        res = client.post(
+            "/api/auth/v1/frontend/authflows/signin/events?locale=de",
+            content=b'{"event":"submit"}',
+            headers={"content-type": "application/json", "x-forwarded-for": "203.0.113.9"},
+        )
+        assert res.status_code == 201 and res.json() == {"ok": True}
+        assert res.headers.get_list("set-cookie") == [
+            "__Host-pontive_flow=f2; Path=/; Secure; HttpOnly; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
+            "__Host-pontive_flow_hint=1; Path=/; Secure",
+        ]
+        sent = issuer.frontend_calls[0]
+        assert str(sent.url).endswith("/v1/frontend/authflows/signin/events?locale=de")
+        assert sent.content == b'{"event":"submit"}' and sent.headers["x-pontive-client-ip"] == "203.0.113.9"
+
+    def test_leaves_every_other_body_to_the_app(self, issuer: MockIssuer) -> None:
+        client, _ = session_app(issuer)
+        assert client.post("/echo", content=b"mine").content == b"mine"
+        assert issuer.frontend_calls == []
 
     def test_get_session_without_the_middleware(self) -> None:
         app = FastAPI()

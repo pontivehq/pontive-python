@@ -16,6 +16,7 @@ from types import MappingProxyType
 #: ``PONTIVE_SESSION_SECRET``  32+ random characters, generated locally
 #: ``PONTIVE_SECRET_KEY``      the instance's secret key (the management client)
 #: ``PONTIVE_INSTANCE_ID``     the instance's id (the management client)
+#: ``PONTIVE_PROXY_HOPS``      proxies in front of the app's server (``proxy_hops``)
 #: ====================== ======================================================
 PONTIVE_ENV: Mapping[str, str] = MappingProxyType(
     {
@@ -25,6 +26,7 @@ PONTIVE_ENV: Mapping[str, str] = MappingProxyType(
         "session_secret": "PONTIVE_SESSION_SECRET",
         "secret_key": "PONTIVE_SECRET_KEY",
         "instance_id": "PONTIVE_INSTANCE_ID",
+        "proxy_hops": "PONTIVE_PROXY_HOPS",
     }
 )
 

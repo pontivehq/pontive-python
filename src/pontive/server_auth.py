@@ -6,7 +6,11 @@ Whether ``client_secret`` is set picks the mode, and nothing else does:
 
 - **Server mode** (a confidential app, with a secret): the server holds the
   whole session in a sealed cookie, signs users in through its own routes,
-  and refreshes in middleware. Needs ``session_secret``.
+  and refreshes in middleware. Needs ``session_secret``. The sign-in widget on
+  the app's own page signs in through the same routes (pontive-spec 52): it
+  calls the auth server's frontend API under ``{base_path}/v1/frontend``,
+  which the SDK forwards, binding each flow's start to an authorization
+  request it pushes, and the flow ends in a code for ``{base_path}/callback``.
 - **Browser mode** (no secret: a public app, ``spa`` or ``native``): the
   browser SDK signs users in and is the only thing that refreshes. The server
   reads the access-token cookie the auth server keeps current through the
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -30,10 +35,11 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import httpx
 
 from ._env import env_value
+from ._frontend_api import FrontendApiForward, forward_frontend_api, frontend_api_path
 from ._http import Flow, HttpClients, RefreshCoordinator, arun, run
 from ._jwt import DEFAULT_ALGORITHMS, TokenInvalid, check_algorithms, claims_unverified
-from ._oidc import ClientAuth, Oidc, TokenResponse
-from ._util import now, pkce_challenge, random_value, safe_path, sha256_hex, str_claim, trim_slash
+from ._oidc import ClientAuth, Oidc, PushedRequest, TokenResponse
+from ._util import is_number, now, pkce_challenge, random_value, safe_path, sha256_hex, str_claim, trim_slash
 from .cookies import (
     CookieAttributes,
     clear_chunked,
@@ -43,7 +49,12 @@ from .cookies import (
     serialize_cookie,
     write_chunked,
 )
-from .errors import ConfigurationError, TokenEndpointError
+from .errors import (
+    ConfigurationError,
+    PushedAuthorizationError,
+    PushedAuthorizationUnsupportedError,
+    TokenEndpointError,
+)
 from .http import AuthRequest, AuthResponse
 from .organization import (
     ORGANIZATION_ERROR_PARAM,
@@ -73,7 +84,20 @@ POPUP_MESSAGE_TYPE = "pontive:popup-complete"
 DEFAULT_SCOPES = "openid email profile pontive:me:read pontive:me:manage"
 DEFAULT_ACCESS_TTL_SECONDS = 900
 TRANSACTION_MAX_AGE = 600
+#: Sign-ins one browser can have pending at once, each completed by its own ``state``:
+#: a tab's, another tab's, a start begun for the page a switch goes to. A new one is
+#: added in front; past this many, the oldest goes.
+PENDING_SIGN_INS = 4
+#: The transaction cookie's value stays under what every browser keeps.
+TRANSACTION_COOKIE_BYTES = 3800
 SEVEN_DAYS = 7 * 24 * 60 * 60
+
+#: A flow's start, under ``base_path``: the one frontend API call the SDK answers itself
+#: rather than only forwarding, binding the flow to an authorization request it pushes
+#: (pontive-spec 52 §14.2).
+_FLOW_START = re.compile(r"v1/frontend/authflows/[^/]+/start")
+#: What a start may ask the SDK to put on the authorization request it pushes.
+_ASKED_KEYS = ("return_to", "organization_id", "login_hint", "invite_token")
 
 
 @dataclass(frozen=True)
@@ -140,8 +164,19 @@ class ProviderProps:
     """The browser ``<Provider>``'s inputs the server knows."""
 
     app_id: str
-    #: The issuer (server mode), or the auth proxy's path on this origin (browser mode).
+    #: Where the widgets reach the frontend API on this origin: this SDK's routes,
+    #: ``base_path``, which forward it (server mode), or the auth proxy's path (browser mode).
     domain: str
+    #: ``"server"`` in server mode, where this server holds the session (pontive-spec 52):
+    #: the widgets keep none, and a sign-in ends in a code for the SDK's callback. None in browser mode.
+    mode: Literal["server"] | None = None
+    #: Server mode: the app's sign-in and sign-up pages (``sign_in_path``, ``sign_up_path``).
+    signin_url: str | None = None
+    signup_url: str | None = None
+    #: Server mode: the auth domain, the issuer.
+    issuer: str | None = None
+    #: Server mode: the scopes the SDK signs in with.
+    scope: str | None = None
 
 
 @dataclass
@@ -197,6 +232,47 @@ def _session_user(user: Any) -> SessionUser:
         picture=s("picture"),
         email_verified=u.get("emailVerified") is True,
     )
+
+
+def _json_error(status: int, error: str, description: str) -> AuthResponse:
+    """An OAuth-shaped JSON refusal that no cache keeps."""
+    return AuthResponse.json_response(
+        {"error": error, "error_description": description}, status, {"cache-control": "no-store"}
+    )
+
+
+def _asked_authorization_request(value: Any) -> dict[str, str]:
+    """What a start asks the SDK to put on the authorization request it pushes: the four strings, nothing else."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in _ASKED_KEYS if isinstance(value.get(key), str) and value[key]}
+
+
+def _request_uri_refused(status: int, body: bytes) -> bool:
+    """
+    The start refused its ``request_uri`` as spent, expired or another app's:
+    the code ``invalid_request_uri``, or a message that leads with it
+    (identity-svc's wording, which a gateway may pass on under a generic
+    code). Read as the browser SDK reads an error body: an ``{"error": {"code",
+    "message"}}`` envelope, flat ``code``/``message``, or OAuth's
+    ``error``/``error_description``.
+    """
+    if status < 400:
+        return False
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    envelope = data["error"] if isinstance(data.get("error"), dict) else {}
+
+    def first(*values: Any) -> Any:
+        return next((v for v in values if v is not None), None)
+
+    code = first(envelope.get("code"), data.get("code"), data["error"] if isinstance(data.get("error"), str) else None)
+    message = first(envelope.get("message"), data.get("message"), data.get("error_description"))
+    return code == "invalid_request_uri" or (isinstance(message, str) and message.startswith("invalid_request_uri:"))
 
 
 def _json_script(data: Any) -> str:
@@ -279,6 +355,23 @@ def _preview_sign_in_page(popup_url: str, auth_origin: str, callback_url: str) -
     return _html_response(body, csp, [("referrer-policy", "no-referrer")])
 
 
+def _proxy_hops(value: int | None, env: Mapping[str, str] | None) -> int:
+    """``proxy_hops``, else ``PONTIVE_PROXY_HOPS``, else 1: a whole number, 1 or more."""
+    hops: object = value
+    if hops is None:
+        raw = env_value("proxy_hops", env)
+        try:
+            number = float(raw) if raw is not None else 1.0
+        except ValueError:
+            number = float("nan")
+        hops = int(number) if number.is_integer() else number
+    if not isinstance(hops, int) or isinstance(hops, bool) or hops < 1:
+        raise ConfigurationError(
+            "pontive: proxy_hops must be a whole number, 1 or more (pass it, or set PONTIVE_PROXY_HOPS)"
+        )
+    return hops
+
+
 def _origin_of(url: str) -> str:
     parts = urlsplit(url)
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
@@ -315,6 +408,7 @@ class ServerAuth:
         base_path: str = "/api/auth",
         redirect_uri: str | None = None,
         sign_in_path: str | None = None,
+        sign_up_path: str = "/signup",
         after_sign_in_path: str = "/",
         after_sign_out_path: str = "/",
         prompt: str | None = None,
@@ -326,6 +420,7 @@ class ServerAuth:
         refresh_skew_seconds: float = 60,
         leeway_seconds: float = 60,
         algorithms: Collection[str] = DEFAULT_ALGORITHMS,
+        proxy_hops: int | None = None,
         http_client: httpx.Client | None = None,
         async_http_client: httpx.AsyncClient | None = None,
         logger: logging.Logger | None = None,
@@ -351,6 +446,7 @@ class ServerAuth:
             parts = urlsplit(base_url)
             if not parts.scheme or not parts.netloc:
                 raise ConfigurationError(f'pontive: base_url "{base_url}" is not an absolute URL')
+        hops = _proxy_hops(proxy_hops, env)
 
         self.issuer = trim_slash(issuer)
         self.client_id = client_id
@@ -377,9 +473,12 @@ class ServerAuth:
         self.redirect_uri = redirect_uri
         # Named, the app's own sign-in page: its failed sign-ins land there with
         # ?error=. Not named (an app that signs in on the hosted page), they land
-        # on the SDK's error page, since such an app has no /login.
+        # on the SDK's error page, since such an app has no /login. A sign-in on
+        # the app's own page (embedded) lands there either way.
         self.sign_in_path = sign_in_path or "/login"
         self._own_sign_in_page = sign_in_path is not None
+        #: The app's own sign-up page, rendering the sign-up widget: the provider's ``signup_url``.
+        self.sign_up_path = sign_up_path
         self.after_sign_in_path = after_sign_in_path
         #: Where a sign-out lands, registered on the app as a post-logout redirect URI.
         self.after_sign_out_path = after_sign_out_path
@@ -391,11 +490,23 @@ class ServerAuth:
         self.session_max_age_seconds = session_max_age_seconds
         self.refresh_skew_seconds = refresh_skew_seconds
         self.leeway_seconds = leeway_seconds
+        #: How many proxies stand in front of this server (``proxy_hops``): where the forwarder
+        #: reads the user's address in ``X-Forwarded-For`` (pontive-spec 52 §14.4).
+        self.proxy_hops = hops
         self._log = logger or _logger
         self._http = HttpClients(http_client, async_http_client)
         self._oidc = Oidc(check_algorithms(algorithms))
         self._client = ClientAuth(self.issuer, client_id, self._client_secret)
         self._tx_cookie = f"{cookie_name}_tx"
+        self._frontend_api = FrontendApiForward(
+            issuer=self.issuer,
+            base_path=self.base_path,
+            own_cookie=self._own_cookie,
+            client_id=client_id,
+            client_secret=self._client_secret or "",
+            proxy_hops=hops,
+            logger=self._log,
+        )
         self._coordinator: RefreshCoordinator[dict[str, Any] | None] = RefreshCoordinator()
         self._profiles_lock = threading.Lock()
         self._profiles: dict[str, tuple[float, dict[str, Any] | None]] = {}
@@ -436,7 +547,25 @@ class ServerAuth:
         return _switch_path(self.base_path, organization_id, return_to)
 
     def provider_props(self) -> ProviderProps:
-        return ProviderProps(app_id=self.client_id, domain=self.auth_path if self.mode == "browser" else self.issuer)
+        """
+        The browser provider's inputs. In server mode the widgets run in server
+        mode too (pontive-spec 52): the frontend API through this SDK's own
+        routes (``domain`` is ``base_path``), each flow bound to an
+        authorization request this server pushes, ending in a code for its
+        callback. Nothing to configure: rendering the sign-in widget is
+        embedded sign-in.
+        """
+        if self.mode == "browser":
+            return ProviderProps(app_id=self.client_id, domain=self.auth_path)
+        return ProviderProps(
+            app_id=self.client_id,
+            domain=self.base_path,
+            mode="server",
+            signin_url=self.sign_in_path,
+            signup_url=self.sign_up_path,
+            issuer=self.issuer,
+            scope=self.scopes,
+        )
 
     # --- request helpers -----------------------------------------------------------
 
@@ -495,11 +624,11 @@ class ServerAuth:
 
     def _failed_sign_in(self, request: AuthRequest, error: str, tx: dict[str, Any] | None) -> str:
         """
-        Where a failed sign-in lands: the app's sign-in page when it named one,
-        else the SDK's error page, since an app that signs in on the hosted page
-        has no ``/login``.
+        Where a failed sign-in lands: the app's sign-in page when it ran there
+        (embedded) or the app named one, else the SDK's error page, since an
+        app that signs in on the hosted page has no ``/login``.
         """
-        if self._own_sign_in_page:
+        if (tx and tx.get("embedded") is True) or self._own_sign_in_page:
             return self._to_sign_in(request, error)
         query = {"error": sign_in_error_code(error)}
         if tx and tx.get("returnTo"):
@@ -559,6 +688,45 @@ class ServerAuth:
             "expiresAt": cls._expires_at_ms(tokens),
         }
 
+    # --- sign-ins pending in this browser (server mode) ---------------------------------
+
+    def _own_cookie(self, name: str) -> bool:
+        """The app's own cookies, its session (and its chunks) and sign-in transaction: never forwarded."""
+        return name in (self.cookie_name, self._tx_cookie) or name.startswith(f"{self.cookie_name}.")
+
+    def _pending_sign_ins(self, cookies: dict[str, str]) -> list[dict[str, Any]]:
+        """The sign-ins pending in this browser, newest first, none older than the transaction's lifetime."""
+        raw = cookies.get(self._tx_cookie)
+        sealed = unseal(raw, self._session_secret) if raw else None
+        pending = sealed.get("pending") if sealed else None
+        current = now() * 1000
+        return [
+            tx
+            for tx in (pending if isinstance(pending, list) else [])
+            if isinstance(tx, dict)
+            and isinstance(tx.get("state"), str)
+            and is_number(tx.get("at"))
+            and current - tx["at"] < TRANSACTION_MAX_AGE * 1000
+        ]
+
+    def _transaction_cookie(self, request: AuthRequest, pending: list[dict[str, Any]]) -> str:
+        """
+        The transaction cookie holding ``pending``, newest first: as many as
+        fit, dropping the oldest, the newest always. None: the cookie is cleared.
+        """
+        for kept in range(min(len(pending), PENDING_SIGN_INS), 0, -1):
+            sealed = seal({"pending": pending[:kept]}, self._session_secret, TRANSACTION_MAX_AGE)
+            if kept == 1 or len(sealed) + len(self._tx_cookie) + 1 <= TRANSACTION_COOKIE_BYTES:
+                return serialize_cookie(self._tx_cookie, sealed, self._cookie_attrs(request, TRANSACTION_MAX_AGE))
+        return serialize_cookie(self._tx_cookie, "", self._cookie_attrs(request, 0))
+
+    def _with_sign_in(self, request: AuthRequest, tx: dict[str, Any]) -> str:
+        """The transaction cookie with ``tx`` added in front of the sign-ins this browser already has pending."""
+        pending = self._pending_sign_ins(parse_cookies(request.headers.get("cookie")))
+        return self._transaction_cookie(
+            request, [{**tx, "at": int(now() * 1000)}, *(p for p in pending if p.get("state") != tx["state"])]
+        )
+
     # --- server mode routes ----------------------------------------------------------
 
     def _sign_in(self, request: AuthRequest) -> Flow[AuthResponse]:
@@ -599,17 +767,130 @@ class ServerAuth:
             # whose flow accepts it (pontive-spec 06 D4).
             invite_token=query.get("invite_token") or None,
         )
-        sealed = seal(tx, self._session_secret, TRANSACTION_MAX_AGE)
-        cookie = serialize_cookie(self._tx_cookie, sealed, self._cookie_attrs(request, TRANSACTION_MAX_AGE))
-        return AuthResponse.redirect(location, [cookie])
+        return AuthResponse.redirect(location, [self._with_sign_in(request, tx)])
+
+    def _from_this_origin(self, request: AuthRequest) -> bool:
+        """
+        Whether a request comes from a page on this app's own origin: the
+        browser's ``Sec-Fetch-Site``, else a matching ``Origin``. Neither, and
+        it is refused: a cross-site page must not be able to start a sign-in here.
+        """
+        site: str | None = request.headers.get("sec-fetch-site")
+        if site:
+            return site == "same-origin"
+        origin: str | None = request.headers.get("origin")
+        return origin == self.public_origin(request)
+
+    def _push_for(
+        self, request: AuthRequest, asked: Mapping[str, str]
+    ) -> Flow[tuple[dict[str, Any], PushedRequest] | AuthResponse]:
+        """
+        Builds a sign-in's transaction as ``login`` does, marked ``embedded``,
+        and pushes its authorization request with the client's credentials.
+        The request's ``return_to``, ``organization_id``, ``login_hint`` and
+        ``invite_token`` are the start's; the flow takes them from the request,
+        so the page cannot widen it. A response when the push failed.
+        """
+        tx: dict[str, Any] = {
+            "state": random_value(),
+            "verifier": random_value(),
+            "nonce": random_value(),
+            "returnTo": safe_path(asked.get("return_to"), self.after_sign_in_path),
+            "popup": False,
+            "redirectUri": self._redirect_uri(request),
+            "previewCallback": False,
+            "embedded": True,
+        }
+        try:
+            pushed = yield from self._oidc.push_authorization_request(
+                self._client,
+                redirect_uri=tx["redirectUri"],
+                scopes=self.scopes,
+                state=tx["state"],
+                nonce=tx["nonce"],
+                code_challenge=pkce_challenge(tx["verifier"]),
+                prompt=self.prompt,
+                organization_id=asked.get("organization_id"),
+                login_hint=asked.get("login_hint"),
+                resource=self.resource,
+                invite_token=asked.get("invite_token"),
+                auth_base_url=f"{self.public_origin(request)}{self.base_path}",
+            )
+        except PushedAuthorizationUnsupportedError as err:
+            self._log.warning("[pontive] embedded sign-in needs pushed authorization requests: %s", err)
+            return _json_error(501, "par_unsupported", str(err))
+        except PushedAuthorizationError as err:
+            self._log.warning("[pontive] the issuer refused the pushed authorization request: %s", err)
+            return _json_error(502, err.code, err.description or "the issuer refused the authorization request")
+        except Exception as err:
+            self._log.warning("[pontive] could not push the authorization request: %s", err)
+            return _json_error(502, "server_error", "could not reach the issuer")
+        return tx, pushed
+
+    def _start_flow(self, request: AuthRequest) -> Flow[AuthResponse]:
+        """
+        ``POST {base_path}/v1/frontend/authflows/{intent}/start`` (pontive-spec
+        52 §14.2): an embedded flow's start, one request from the page. The
+        widget sends what the authorization request should carry as
+        ``authorization_request``; this pushes the request, sends the start on
+        bound to it (``request_uri``) by the forwarder's rules, and answers the
+        auth server's response with the sign-in's transaction cookie, which
+        the ``callback`` route reads when the flow ends in a code. A request
+        refused on the way (``invalid_request_uri``) is pushed again once.
+        """
+        if not self._from_this_origin(request):
+            return _json_error(403, "forbidden", "only a page on this app's origin can start a sign-in here")
+        # A builder preview signs in through the hosted preview callback in a popup;
+        # an embedded flow's code goes to this app's callback in the page itself,
+        # which a preview's host is not registered for.
+        if self._uses_preview_callback(request):
+            return _json_error(
+                501,
+                "unsupported_on_preview",
+                "embedded sign-in is not available on an app builder's preview; "
+                f"sign in through {self.base_path}/login",
+            )
+        try:
+            body = json.loads(request.body or b"")
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict):
+            return _json_error(400, "invalid_request", "a flow's start is a JSON object")
+
+        asked = _asked_authorization_request(body.pop("authorization_request", None))
+        for attempt in (1, 2):
+            pushed = yield from self._push_for(request, asked)
+            if isinstance(pushed, AuthResponse):
+                return pushed
+            tx, pushed_request = pushed
+            body["request_uri"] = pushed_request.request_uri
+            sent = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            started = yield from forward_frontend_api(request, self._frontend_api, sent)
+            assert started is not None  # the route is under the frontend API
+            if attempt == 1 and _request_uri_refused(started.status, started.body):
+                continue
+            # The flow cookie the auth server set, then, once the flow is started, the transaction.
+            if 200 <= started.status < 300:
+                started.headers.append(("set-cookie", self._with_sign_in(request, tx)))
+            return started
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _callback(self, request: AuthRequest) -> Flow[AuthResponse]:
         query = request.query
         cookies = parse_cookies(request.headers.get("cookie"))
-        # Single use, whatever happens next.
-        set_cookies = [serialize_cookie(self._tx_cookie, "", self._cookie_attrs(request, 0))]
-        raw = cookies.get(self._tx_cookie)
-        tx = unseal(raw, self._session_secret) if raw else None
+        # The pending sign-in this callback ends, found by its state, and used
+        # once whatever happens next. The others pending in this browser (another
+        # tab's, a start begun for another page) stay for their own callbacks. An
+        # answer without a state (an issuer's error may leave it out) can only be
+        # the browser's one pending sign-in.
+        state = query.get("state")
+        pending = self._pending_sign_ins(cookies)
+        tx: dict[str, Any] | None
+        if state:
+            tx = next((p for p in pending if p["state"] == state), None)
+        else:
+            tx = pending[0] if len(pending) == 1 else None
+        set_cookies = [self._transaction_cookie(request, [p for p in pending if p is not tx])] if tx else []
         code = query.get("code")
 
         def finish(location: str) -> AuthResponse:
@@ -628,7 +909,7 @@ class ServerAuth:
                 f": {json.dumps(description)}" if description else "",
             )
             return finish(self._failed_sign_in(request, issuer_error, tx))
-        if not tx or not code or query.get("state") != tx.get("state"):
+        if not tx or not code or state != tx.get("state"):
             self._log.warning(
                 "[pontive] sign-in failed: the callback matched no sign-in in progress here "
                 "(it expired, was used, or began in another browser)"
@@ -665,6 +946,8 @@ class ServerAuth:
                 "refreshToken": tokens.refresh_token,
                 "expiresAt": self._expires_at_ms(tokens),
                 "sessionId": sid if isinstance(sid, str) else None,
+                # Signed in on the app's own page: logout revokes rather than ending the issuer's session.
+                "embedded": True if tx.get("embedded") is True else None,
             }
             set_cookies.extend(self._write_stored(cookies, stored, request))
         except Exception as err:
@@ -679,6 +962,15 @@ class ServerAuth:
         stored = self._read_stored(cookies)
         set_cookies = clear_chunked(cookies, self.cookie_name, self._cookie_attrs(request, 0))
         location = self._after_sign_out(request)
+
+        # Signed in embedded: no browser holds the session at the issuer, and one
+        # the browser may hold there for another app is not this one. Revoking the
+        # refresh token with the client's credentials ends it (pontive-spec 52 §7);
+        # the end-session endpoint is not visited.
+        if stored and stored.get("embedded") is True:
+            yield from self._revoke_embedded(stored)
+            return AuthResponse.redirect(location, set_cookies)
+
         try:
             ended = yield from self._oidc.end_session_url(
                 self._client,
@@ -690,6 +982,26 @@ class ServerAuth:
             # An unreachable issuer must not stop the local sign-out.
             self._log.warning("[pontive] could not reach the issuer to end its session: %s", err)
         return AuthResponse.redirect(location, set_cookies)
+
+    def _revoke_embedded(self, stored: Mapping[str, Any]) -> Flow[None]:
+        """Revokes an embedded session's refresh token. Logged only: a failure must not stop the local sign-out."""
+        refresh_token = stored.get("refreshToken")
+        if not isinstance(refresh_token, str) or not refresh_token:
+            self._log.warning(
+                "[pontive] the embedded session has no refresh token to revoke; its issuer session ends when it expires"
+            )
+            return
+        try:
+            status = yield from self._oidc.revoke_token(self._client, refresh_token, "refresh_token")
+        except Exception as err:
+            self._log.warning("[pontive] could not reach the issuer to revoke the embedded session: %s", err)
+            return
+        if status is None:
+            self._log.warning(
+                "[pontive] the issuer offers no revocation_endpoint; the embedded session ends when it expires"
+            )
+        elif not 200 <= status < 300:
+            self._log.warning("[pontive] revoking the embedded session's refresh token answered %s", status)
 
     def _switch_organization(self, request: AuthRequest) -> Flow[AuthResponse]:
         """
@@ -844,7 +1156,15 @@ class ServerAuth:
             asked = request.query
             return_to = safe_path(asked.get("returnTo"), self.after_sign_in_path)
             return sign_in_error_page(asked.get("error"), self._login_url(request, return_to))
-        return None
+        # A flow's start, bound here to an authorization request (pontive-spec 52 §14.2).
+        upstream_path = frontend_api_path(path, self.base_path)
+        if upstream_path is None:
+            return None
+        if method == "POST" and _FLOW_START.fullmatch(upstream_path[1:]):
+            return (yield from self._start_flow(request))
+        # The widgets' frontend API, under this route rather than an auth proxy
+        # (pontive-spec 52 §6.1). The session and transaction cookies stay here.
+        return (yield from forward_frontend_api(request, self._frontend_api))
 
     def _read_flow(self, cookie_header: str | None) -> Flow[Session | None]:
         if self.mode == "browser":
@@ -915,10 +1235,27 @@ class ServerAuth:
 
     # --- public API ----------------------------------------------------------------------
 
+    def forwards_body(self, request: AuthRequest) -> bool:
+        """
+        Whether :meth:`handle` needs the request's body: one it forwards to the
+        auth server's frontend API (``{base_path}/v1/frontend/…``, server
+        mode) with a method that carries one. A framework adapter reads the
+        body only then, as ``AuthRequest.body``, and leaves every other
+        request's body to the app.
+        """
+        return (
+            self.mode == "server"
+            and request.method not in ("GET", "HEAD")
+            and frontend_api_path(request.path, self.base_path) is not None
+        )
+
     def handle(self, request: AuthRequest) -> AuthResponse | None:
         """
         Handles the SDK's routes under ``base_path``: ``login``, ``callback``,
-        ``logout`` and ``switch-organization`` (only the last in browser mode).
+        ``logout``, ``error`` and ``switch-organization``, and the auth
+        server's frontend API under ``v1/frontend``, which the sign-in widget
+        calls (server mode; a POST's body as ``AuthRequest.body``, see
+        :meth:`forwards_body`). Only ``switch-organization`` in browser mode.
         None for any other path.
         """
         return run(self._handle_flow(request), self._http)

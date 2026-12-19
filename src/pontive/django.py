@@ -54,7 +54,8 @@ from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Container, Sequence
+from http.cookies import Morsel
 from typing import Any, Literal, TypeVar, cast
 
 from asgiref.sync import iscoroutinefunction, markcoroutinefunction
@@ -111,14 +112,55 @@ def _reset_auth() -> None:
 
 
 def to_response(response: AuthResponse) -> HttpResponse:
-    """A Django response for one the SDK's core produced."""
+    """A Django response for one the SDK's core produced, each ``Set-Cookie`` as it was written."""
     out = HttpResponse(response.body, status=response.status)
+    if response.header("content-type") is None:
+        # Django's default would describe a body it did not write (a forwarded 204, a redirect).
+        del out["Content-Type"]
     for name, value in response.headers:
         if name.lower() == "set-cookie":
-            _apply_set_cookie(out, value)
+            cookie = _SetCookie(value)
+            out.cookies[cookie.key] = cookie
         else:
             out[name] = value
     return out
+
+
+class _SetCookie(Morsel[str]):
+    """
+    A ``Set-Cookie`` value Django sends exactly as written. Django keeps a
+    response's cookies in its jar and writes each one out again from its
+    parts, which would lose what the auth server set on the cookies the
+    sign-in widget's frontend API answers with (their expiry, which of them
+    script may read). Its parts are still read in, for code that inspects
+    ``response.cookies``; changing it through Django drops the written form.
+    """
+
+    def __init__(self, header: str) -> None:
+        super().__init__()
+        first, *attributes = header.split(";")
+        name, _, value = first.partition("=")
+        # Set directly: Morsel.set would refuse a name it does not like the look of.
+        self._key, self._value, self._coded_value = name.strip(), value.strip(), value.strip()
+        for attribute in attributes:
+            key, _, val = attribute.strip().partition("=")
+            key = key.lower()
+            if key in ("secure", "httponly"):
+                self[key] = True
+            elif key in ("expires", "path", "domain", "max-age", "samesite"):
+                self[key] = val
+        self._header: str | None = header.strip()
+
+    def set(self, key: str, val: str, coded_val: str) -> None:
+        self._header = None
+        super().set(key, val, coded_val)
+
+    def OutputString(self, attrs: Container[str] | None = None) -> str:
+        header = getattr(self, "_header", None)
+        return header if header is not None else super().OutputString(attrs)
+
+    def output(self, attrs: Container[str] | None = None, header: str = "Set-Cookie:") -> str:
+        return f"{header} {self.OutputString(attrs)}"
 
 
 def _apply_set_cookie(response: HttpResponseBase, header: str) -> None:
@@ -140,8 +182,12 @@ def _apply_set_cookie(response: HttpResponseBase, header: str) -> None:
     response.set_cookie(name, value, max_age=max_age, path="/", secure=secure, httponly=True, samesite=samesite)
 
 
-def _auth_request(request: HttpRequest) -> AuthRequest:
-    return AuthRequest(request.method or "GET", request.build_absolute_uri(), dict(request.headers))
+def _auth_request(request: HttpRequest, auth: ServerAuth | None = None) -> AuthRequest:
+    req = AuthRequest(request.method or "GET", request.build_absolute_uri(), dict(request.headers))
+    # Only a request the SDK forwards to the auth server's frontend API: every other body is the app's.
+    if auth is not None and auth.forwards_body(req):
+        req.body = request.body
+    return req
 
 
 class PontiveUser:
@@ -191,7 +237,8 @@ def get_session(request: HttpRequest) -> Session | None:
 class PontiveMiddleware:
     """
     Sessions for :class:`~pontive.ServerAuth`, sync or async: the sign-in
-    routes under ``base_path``, a refresh before every other request with the
+    routes under ``base_path`` (the sign-in widget's frontend API among
+    them), a refresh before every other request with the
     refreshed cookie forwarded to the view (``request.COOKIES``) and set on
     the response, and in browser mode a lapsed page navigation sent through
     the handshake. The session is ``request.pontive_session``, and while
@@ -212,7 +259,7 @@ class PontiveMiddleware:
     def __call__(self, request: HttpRequest) -> HttpResponseBase | Awaitable[HttpResponseBase]:
         if self._async:
             return self.__acall__(request)
-        req = _auth_request(request)
+        req = _auth_request(request, self.auth)
         handled = self.auth.handle(req)
         if handled is not None:
             return to_response(handled)
@@ -223,7 +270,7 @@ class PontiveMiddleware:
         return self._finish(request, response)
 
     async def __acall__(self, request: HttpRequest) -> HttpResponseBase:
-        req = _auth_request(request)
+        req = _auth_request(request, self.auth)
         handled = await self.auth.ahandle(req)
         if handled is not None:
             return to_response(handled)

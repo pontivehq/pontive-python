@@ -138,6 +138,33 @@ def _auth_request(scope: Scope) -> AuthRequest:
     return AuthRequest(scope.get("method", "GET"), str(URL(scope=scope)), headers)
 
 
+async def _read_body(receive: Receive) -> bytes:
+    """The request's whole body, from its ``http.request`` messages."""
+    chunks: list[bytes] = []
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            break
+        chunks.append(message.get("body", b""))
+        if not message.get("more_body", False):
+            break
+    return b"".join(chunks)
+
+
+def _replay(body: bytes, receive: Receive) -> Receive:
+    """``receive`` with a body already read handed out again first, for an app the SDK passes the request on to."""
+    sent = False
+
+    async def replay() -> Message:
+        nonlocal sent
+        if sent:
+            return await receive()
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return replay
+
+
 async def _send(response: AuthResponse, send: Send) -> None:
     await send(
         {
@@ -152,7 +179,8 @@ async def _send(response: AuthResponse, send: Send) -> None:
 class PontiveMiddleware:
     """
     Pure ASGI middleware for :class:`~pontive.ServerAuth`. It serves the
-    sign-in routes under ``base_path``, refreshes the session before every
+    sign-in routes under ``base_path`` (the sign-in widget's frontend API
+    among them), refreshes the session before every
     other request (so a page rendered now reads the new token), forwards the
     refreshed ``Cookie`` header downstream, appends the ``Set-Cookie``
     headers to the response, and in browser mode sends a lapsed page
@@ -169,6 +197,10 @@ class PontiveMiddleware:
             await self.app(scope, receive, send)
             return
         request = _auth_request(scope)
+        # Only a request the SDK forwards to the auth server's frontend API: every other body is the app's.
+        if self.auth.forwards_body(request):
+            request.body = await _read_body(receive)
+            receive = _replay(request.body, receive)
         handled = await self.auth.ahandle(request)
         if handled is not None:
             await _send(handled, send)

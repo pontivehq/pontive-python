@@ -1,4 +1,8 @@
-"""A local mock Pontive issuer: discovery, JWKS, token, userinfo, end-session, served over httpx.MockTransport."""
+"""
+A local mock Pontive issuer, served over httpx.MockTransport: discovery, JWKS,
+token, userinfo, end-session, pushed authorization requests, revocation, and
+the frontend API a sign-in widget calls.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +25,15 @@ SESSION_SECRET = "x" * 40
 
 TokenHandler = Callable[[dict[str, str], httpx.Request], httpx.Response]
 
+#: The flow cookie the mock frontend API sets on a start, with an Expires date (a comma) to keep whole.
+FLOW_COOKIE = (
+    "__Host-pontive_authflow_session_signin=f1; Path=/; Secure; HttpOnly; Expires=Wed, 21 Oct 2026 07:28:00 GMT"
+)
+
+
+def form_of(request: httpx.Request) -> dict[str, str]:
+    return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+
 
 class MockIssuer:
     def __init__(self, issuer: str = ISSUER) -> None:
@@ -35,6 +48,22 @@ class MockIssuer:
         self.end_session = True
         self.backchannel = True
         self.fail_jwks = False
+        # Pushed authorization requests and revocation (pontive-spec 52).
+        self.par = True
+        self.par_calls: list[httpx.Request] = []
+        #: The PAR endpoint's refusal, in place of a request_uri: (status, OAuth error body).
+        self.par_refusal: tuple[int, dict[str, Any]] | None = None
+        self.revoke_calls: list[httpx.Request] = []
+        self.fail_revoke = False
+        # The frontend API.
+        self.start_calls: list[httpx.Request] = []
+        #: How many starts in a row to refuse as identity-svc refuses a spent request_uri.
+        self.refuse_request_uris = 0
+        #: A start's refusal for any other reason: (status, code, message).
+        self.start_refusal: tuple[int, str, str] | None = None
+        #: Every other frontend API call.
+        self.frontend_calls: list[httpx.Request] = []
+        self.fail_frontend = False
 
     # --- tokens -----------------------------------------------------------------
 
@@ -125,7 +154,24 @@ class MockIssuer:
                 doc["end_session_endpoint"] = f"{base}/oauth2/logout"
             if self.backchannel:
                 doc["backchannel_authentication_endpoint"] = f"{base}/oauth2/bc-authorize"
+            if self.par:
+                doc["pushed_authorization_request_endpoint"] = f"{base}/oauth2/par"
+                doc["revocation_endpoint"] = f"{base}/oauth2/revoke"
             return httpx.Response(200, json=doc)
+        if url.startswith(base) and path == "/oauth2/par":
+            self.par_calls.append(request)
+            if self.par_refusal is not None:
+                status, error = self.par_refusal
+                return httpx.Response(status, json=error)
+            uri = f"urn:ietf:params:oauth:request_uri:r{len(self.par_calls)}"
+            return httpx.Response(201, json={"request_uri": uri, "expires_in": 90})
+        if url.startswith(base) and path == "/oauth2/revoke":
+            if self.fail_revoke:
+                raise httpx.ConnectError("down", request=request)
+            self.revoke_calls.append(request)
+            return httpx.Response(200)
+        if url.startswith(base) and path.startswith("/v1/frontend"):
+            return self.frontend(request)
         if url.startswith(base) and path == "/oauth2/jwks.json":
             if self.fail_jwks:
                 return httpx.Response(503)
@@ -143,6 +189,40 @@ class MockIssuer:
             if url.startswith(prefix):
                 return fn(request)
         return httpx.Response(404)
+
+    def frontend(self, request: httpx.Request) -> httpx.Response:
+        if self.fail_frontend:
+            raise httpx.ConnectError("down", request=request)
+        path = request.url.path
+        if path.startswith("/v1/frontend/authflows/") and path.endswith("/start"):
+            self.start_calls.append(request)
+            if self.refuse_request_uris > 0:
+                self.refuse_request_uris -= 1
+                error = {"code": "invalid_request", "message": "invalid_request_uri: the request_uri was spent"}
+                return httpx.Response(400, json={"error": error})
+            if self.start_refusal is not None:
+                status, code, message = self.start_refusal
+                return httpx.Response(status, json={"error": {"code": code, "message": message}})
+            return httpx.Response(
+                201,
+                headers=[("content-type", "application/json"), ("set-cookie", FLOW_COOKIE)],
+                content=json.dumps({"state": "signin-view"}).encode(),
+            )
+        self.frontend_calls.append(request)
+        if path == "/v1/frontend/redirect":
+            return httpx.Response(302, headers={"location": f"{self.issuer}/oauth2/jwks.json"})
+        return httpx.Response(
+            201,
+            headers=[
+                ("content-type", "application/json"),
+                (
+                    "set-cookie",
+                    "__Host-pontive_flow=f2; Path=/; Secure; HttpOnly; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
+                ),
+                ("set-cookie", "__Host-pontive_flow_hint=1; Path=/; Secure"),
+            ],
+            content=b'{"ok":true}',
+        )
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.handler))

@@ -1,19 +1,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlsplit
 
 import httpx
 import pytest
 
-from pontive import ACCESS_COOKIE, SESSION_HINT_COOKIE, Api, AuthRequest, ConfigurationError, ServerAuth
+from pontive import (
+    ACCESS_COOKIE,
+    SESSION_HINT_COOKIE,
+    Api,
+    AuthRequest,
+    AuthResponse,
+    ConfigurationError,
+    ProviderProps,
+    ServerAuth,
+)
 from pontive.cookies import parse_cookies
+from pontive.seal import unseal
 from tests.conftest import Clock
-from tests.issuer import CLIENT_ID, CLIENT_SECRET, ISSUER, SESSION_SECRET, MockIssuer
+from tests.issuer import CLIENT_ID, CLIENT_SECRET, FLOW_COOKIE, ISSUER, SESSION_SECRET, MockIssuer, form_of
 
 APP = "https://app.acme.test"
 
@@ -25,9 +36,10 @@ def make_auth(issuer: MockIssuer, **kwargs: Any) -> ServerAuth:
         "client_secret": CLIENT_SECRET,
         "session_secret": SESSION_SECRET,
         "env": {},
+        **issuer.clients(),
     }
     options.update(kwargs)
-    return ServerAuth(**options, **issuer.clients())
+    return ServerAuth(**options)
 
 
 def req(path: str, cookie: str | None = None, method: str = "GET", origin: str = APP, **headers: str) -> AuthRequest:
@@ -148,9 +160,20 @@ class TestConfig:
         assert ServerAuth(issuer=ISSUER, client_id="a", env={}).mode == "browser"
 
     def test_provider_props(self, issuer: MockIssuer) -> None:
-        assert make_auth(issuer).provider_props().domain == ISSUER
+        # Server mode: the widgets reach the frontend API through the SDK's routes (pontive-spec 52).
+        assert make_auth(issuer, sign_in_path="/sign-in").provider_props() == ProviderProps(
+            app_id=CLIENT_ID,
+            domain="/api/auth",
+            mode="server",
+            signin_url="/sign-in",
+            signup_url="/signup",
+            issuer=ISSUER,
+            scope="openid email profile pontive:me:read pontive:me:manage",
+        )
+        props = make_auth(issuer, base_path="/auth/", sign_up_path="/join").provider_props()
+        assert (props.domain, props.signin_url, props.signup_url) == ("/auth", "/login", "/join")
         browser = make_auth(issuer, client_secret=None, auth_path="/auth/")
-        assert (browser.provider_props().app_id, browser.provider_props().domain) == (CLIENT_ID, "/auth")
+        assert browser.provider_props() == ProviderProps(app_id=CLIENT_ID, domain="/auth")
 
 
 class TestSignIn:
@@ -217,8 +240,9 @@ class TestSignIn:
         jar.apply(auth.handle(req("/api/auth/login")).set_cookies)  # type: ignore[union-attr]
         res = auth.handle(req("/api/auth/callback?code=c&state=wrong", jar.header))
         assert res is not None
-        assert res.header("location") == "https://app.acme.test/api/auth/error?error=invalid_state&returnTo=%2F"
-        assert any(c.startswith("pontive_session_tx=;") for c in res.set_cookies)
+        assert res.header("location") == "https://app.acme.test/api/auth/error?error=invalid_state"
+        # The sign-in pending in this browser is left for its own callback.
+        assert res.set_cookies == []
 
     def test_issuer_error_and_failed_exchange(self, issuer: MockIssuer, warnings_log: pytest.LogCaptureFixture) -> None:
         auth = make_auth(issuer)
@@ -715,3 +739,655 @@ class TestBrowserMode:
         )
         evil = auth.handle(req(auth.switch_organization_path("org_2", "https://evil.test")))
         assert evil is not None and "return_to=%2F&" in (evil.header("location") or "")
+
+
+# --- embedded sign-in (pontive-spec 52) ----------------------------------------------------
+
+#: The app's credentials at the issuer, form-encoded first as @pontive/server encodes them.
+BASIC = "Basic YXBwXzEyMzpzM2NyZXQlM0F3aXRoJTJGb2RkJTIwY2hhcnM="
+START = "/api/auth/v1/frontend/authflows/signin/start"
+#: Where a callback no sign-in here started lands, in an app with no sign-in page of its own.
+INVALID_STATE = f"{APP}/api/auth/error?error=invalid_state"
+
+
+def start(
+    auth: ServerAuth,
+    asked: dict[str, Any] | None,
+    jar: Jar | None = None,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    path: str = START,
+) -> AuthResponse:
+    """The page's same-origin start of a flow, through the SDK's route: one request (pontive-spec 52 §14.2)."""
+    sent = {"app_id": CLIENT_ID, "flow_id": "f1", **({"authorization_request": asked} if asked is not None else {})}
+    h = {"content-type": "application/json", **({"sec-fetch-site": "same-origin"} if headers is None else headers)}
+    if jar is not None and jar.header:
+        h["cookie"] = jar.header
+    res = auth.handle(AuthRequest("POST", APP + path, h, json.dumps(sent).encode() if body is None else body))
+    assert res is not None
+    return res
+
+
+def sign_in_embedded(
+    auth: ServerAuth, issuer: MockIssuer, tokens: Tokens, jar: Jar, asked: dict[str, Any] | None = None
+) -> AuthResponse:
+    """A start, then the flow completing at the issuer, which sends the page to the callback with the code."""
+    res = start(auth, {"return_to": "/projects"} if asked is None else asked, jar)
+    jar.apply(res.set_cookies)
+    pushed = form_of(issuer.par_calls[-1])
+    tokens.nonce = pushed["nonce"]
+    cb = auth.handle(req(f"/api/auth/callback?code=c1&state={pushed['state']}&iss={quote(ISSUER)}", jar.header))
+    assert cb is not None
+    jar.apply(cb.set_cookies)
+    return cb
+
+
+class TestEmbeddedSignIn:
+    def test_pushes_the_apps_api_as_the_resource(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, api=Api(resource="api://acme", scopes=["read"]))
+        start(auth, {"return_to": "/projects"})
+        pushed = form_of(issuer.par_calls[-1])
+        assert pushed["resource"] == "api://acme"
+        assert pushed["scope"] == "openid email profile pontive:me:read pontive:me:manage read"
+
+    def test_pushes_with_the_secret_and_starts_the_flow_bound_to_it(self, issuer: MockIssuer) -> None:
+        jar = Jar()
+        jar.apply(["pontive_session=s0", "__Host-pontive_authflow_session_signin=f0"])
+        asked = {"return_to": "/projects", "organization_id": "org_1", "login_hint": "a@b.c", "invite_token": "inv_1"}
+        res = start(make_auth(issuer), asked, jar)
+
+        # The auth server's answer, as it gave it.
+        assert res.status == 201 and res.json() == {"state": "signin-view"}
+
+        assert issuer.par_calls[0].headers["authorization"] == BASIC
+        pushed = form_of(issuer.par_calls[0])
+        assert {k: pushed[k] for k in pushed if k not in ("state", "nonce", "code_challenge")} == {
+            "response_type": "code",
+            "client_id": CLIENT_ID,
+            "redirect_uri": f"{APP}/api/auth/callback",
+            "scope": "openid email profile pontive:me:read pontive:me:manage",
+            "code_challenge_method": "S256",
+            "organization_id": "org_1",
+            "login_hint": "a@b.c",
+            "invite_token": "inv_1",
+            # Where this route forwards the frontend API: the flow's emailed links land there.
+            "auth_base_url": f"{APP}/api/auth",
+        }
+        assert all(pushed[k] for k in ("state", "nonce", "code_challenge"))
+        # The verifier stays on the server, sealed in the transaction cookie.
+        assert "code_verifier" not in pushed
+
+        # The start, sent on bound to the request: the page's values out, request_uri in.
+        assert len(issuer.start_calls) == 1
+        sent = issuer.start_calls[0]
+        assert str(sent.url) == f"{ISSUER}{START.removeprefix('/api/auth')}"
+        assert json.loads(sent.content) == {
+            "app_id": CLIENT_ID,
+            "flow_id": "f1",
+            "request_uri": "urn:ietf:params:oauth:request_uri:r1",
+        }
+        # By the forwarder's rules: the flow cookie goes, the app's own session does not.
+        assert sent.headers["cookie"] == "__Host-pontive_authflow_session_signin=f0"
+
+        # The flow cookie the auth server set, untouched, and the sign-in's transaction.
+        assert len(res.set_cookies) == 2
+        assert res.set_cookies[0] == FLOW_COOKIE
+        assert res.set_cookies[1].startswith("pontive_session_tx=") and "HttpOnly" in res.set_cookies[1]
+
+    def test_pushes_exactly_what_the_hosted_sign_in_sends_plus_auth_base_url(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        hosted = auth.handle(req("/api/auth/login?organization_id=org_1&login_hint=a%40b.c&invite_token=inv_1"))
+        assert hosted is not None
+        sent = [k for k, _ in parse_qsl(urlsplit(hosted.header("location") or "").query)]
+        start(auth, {"organization_id": "org_1", "login_hint": "a@b.c", "invite_token": "inv_1"})
+        pushed = [k for k, _ in parse_qsl(issuer.par_calls[0].content.decode())]
+        assert "invite_token" in sent
+        assert pushed == [*sent, "auth_base_url"]
+
+    def test_takes_only_the_four_strings_and_nothing_that_would_widen_the_request(self, issuer: MockIssuer) -> None:
+        asked = {
+            "organization_id": "org_1",
+            "return_to": 5,
+            "scope": "openid admin",
+            "redirect_uri": "https://evil.test",
+        }
+        start(make_auth(issuer), asked)
+        pushed = form_of(issuer.par_calls[0])
+        assert pushed["organization_id"] == "org_1"
+        assert pushed["scope"] == "openid email profile pontive:me:read pontive:me:manage"
+        assert pushed["redirect_uri"] == f"{APP}/api/auth/callback"
+
+    def test_signs_in_through_the_callback_as_a_hosted_sign_in_does(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        tokens = Tokens(issuer)
+        jar = Jar()
+        cb = sign_in_embedded(auth, issuer, tokens, jar)
+        assert cb.status == 302 and cb.header("location") == f"{APP}/projects"
+        exchange = tokens.calls[0]
+        assert exchange["grant_type"] == "authorization_code" and tokens.auth_headers[0] == BASIC
+        assert exchange["redirect_uri"] == f"{APP}/api/auth/callback" and exchange["code_verifier"]
+        assert "pontive_session_tx" not in jar.cookies
+
+        session = auth.get_session(jar.header)
+        assert session is not None and session.user.id == "user_1"
+        assert not hasattr(session, "embedded") and not hasattr(session, "refresh_token")
+
+    @pytest.mark.parametrize("asked", [{}, {"return_to": "//evil.test/steal"}, {"return_to": "https://evil.test"}])
+    def test_falls_back_to_after_sign_in_path_and_never_another_origin(
+        self, issuer: MockIssuer, asked: dict[str, Any]
+    ) -> None:
+        cb = sign_in_embedded(make_auth(issuer), issuer, Tokens(issuer), Jar(), asked)
+        assert cb.header("location") == f"{APP}/"
+
+    def test_pushes_once_more_when_the_start_refuses_its_request_uri(self, issuer: MockIssuer) -> None:
+        issuer.refuse_request_uris = 1
+        auth = make_auth(issuer)
+        tokens = Tokens(issuer)
+        jar = Jar()
+        res = start(auth, {"return_to": "/projects"}, jar)
+        assert res.status == 201
+        assert len(issuer.par_calls) == 2
+        assert [json.loads(c.content)["request_uri"] for c in issuer.start_calls] == [
+            "urn:ietf:params:oauth:request_uri:r1",
+            "urn:ietf:params:oauth:request_uri:r2",
+        ]
+        # The transaction is the second request's: its callback signs in.
+        jar.apply(res.set_cookies)
+        pushed = form_of(issuer.par_calls[1])
+        tokens.nonce = pushed["nonce"]
+        cb = auth.handle(req(f"/api/auth/callback?code=c1&state={pushed['state']}", jar.header))
+        assert cb is not None and cb.header("location") == f"{APP}/projects"
+
+    def test_passes_a_second_refusal_on_with_no_transaction(self, issuer: MockIssuer) -> None:
+        issuer.refuse_request_uris = 2
+        res = start(make_auth(issuer), {})
+        assert res.status == 400
+        assert res.json() == {
+            "error": {"code": "invalid_request", "message": "invalid_request_uri: the request_uri was spent"}
+        }
+        assert (len(issuer.par_calls), len(issuer.start_calls)) == (2, 2)
+        assert res.set_cookies == []
+
+    def test_passes_any_other_refusal_on_as_it_came(self, issuer: MockIssuer) -> None:
+        issuer.start_refusal = (403, "origin_not_allowed", "the origin is not allowed")
+        res = start(make_auth(issuer), {})
+        assert res.status == 403
+        assert res.json() == {"error": {"code": "origin_not_allowed", "message": "the origin is not allowed"}}
+        assert len(issuer.par_calls) == 1 and res.set_cookies == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [b"not json", b"[1]", b"null", b"", b"\xff", b"[" * 100_000],
+        ids=["text", "array", "null", "empty", "not-utf8", "too-deep"],
+    )
+    def test_refuses_a_start_that_is_not_a_json_object(self, issuer: MockIssuer, body: bytes) -> None:
+        res = start(make_auth(issuer), None, body=body)
+        assert res.status == 400 and res.json()["error"] == "invalid_request"
+        assert res.header("cache-control") == "no-store"
+        assert issuer.par_calls == [] and issuer.start_calls == []
+
+    def test_accepts_a_matching_origin_without_sec_fetch_site(self, issuer: MockIssuer) -> None:
+        assert start(make_auth(issuer), {}, headers={"origin": APP}).status == 201
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {"sec-fetch-site": "cross-site"},
+            {"sec-fetch-site": "same-site"},
+            {"sec-fetch-site": "none"},
+            {"origin": "https://evil.test"},
+            {},
+        ],
+    )
+    def test_refuses_another_site_or_a_request_that_says_nothing(
+        self, issuer: MockIssuer, headers: dict[str, str]
+    ) -> None:
+        res = start(make_auth(issuer), {}, headers=headers)
+        assert res.status == 403 and res.set_cookies == []
+        assert issuer.par_calls == [] and issuer.start_calls == []
+
+    def test_answers_501_when_the_issuer_offers_no_pushed_requests(self, issuer: MockIssuer) -> None:
+        issuer.par = False
+        res = start(make_auth(issuer), {})
+        assert res.status == 501 and res.json()["error"] == "par_unsupported"
+        assert res.set_cookies == [] and issuer.start_calls == []
+
+    def test_passes_the_issuers_refusal_of_the_push_on_as_a_502(
+        self, issuer: MockIssuer, warnings_log: pytest.LogCaptureFixture
+    ) -> None:
+        issuer.par_refusal = (400, {"error": "invalid_request", "error_description": "redirect_uri is not registered"})
+        res = start(make_auth(issuer), {})
+        assert res.status == 502
+        assert res.json() == {"error": "invalid_request", "error_description": "redirect_uri is not registered"}
+        assert res.set_cookies == [] and issuer.start_calls == []
+        assert "invalid_request" in warnings_log.text
+
+    def test_answers_502_when_the_issuer_cannot_be_reached_to_push(self, issuer: MockIssuer) -> None:
+        def down(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down", request=request)
+
+        auth = make_auth(issuer, http_client=httpx.Client(transport=httpx.MockTransport(down)))
+        res = start(auth, {})
+        assert res.status == 502 and res.json()["error"] == "server_error"
+
+    def test_is_not_offered_on_a_builder_preview(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, base_url="https://abc.lovableproject.com")
+        headers = {"sec-fetch-site": "same-origin", "content-type": "application/json"}
+        res = auth.handle(AuthRequest("POST", f"https://abc.lovableproject.com{START}", headers, b"{}"))
+        assert res is not None
+        assert res.status == 501 and res.json()["error"] == "unsupported_on_preview"
+        assert issuer.par_calls == []
+
+    def test_a_failed_embedded_sign_in_lands_on_the_sign_in_page(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        jar = Jar()
+        jar.apply(start(auth, {"return_to": "/projects"}, jar).set_cookies)
+        state = form_of(issuer.par_calls[0])["state"]
+        cb = auth.handle(req(f"/api/auth/callback?error=access_denied&state={state}", jar.header))
+        assert cb is not None and cb.header("location") == f"{APP}/login?error=access_denied"
+
+    def test_logs_out_by_revoking_the_refresh_token_without_the_end_session_endpoint(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        jar = Jar()
+        sign_in_embedded(auth, issuer, Tokens(issuer), jar)
+        res = auth.handle(req("/api/auth/logout", jar.header, method="POST"))
+        assert res is not None
+        jar.apply(res.set_cookies)
+        assert res.header("location") == f"{APP}/"
+        assert "pontive_session" not in jar.cookies
+        assert len(issuer.revoke_calls) == 1
+        assert issuer.revoke_calls[0].headers["authorization"] == BASIC
+        assert form_of(issuer.revoke_calls[0]) == {
+            "token": "refresh-token-1",
+            "token_type_hint": "refresh_token",
+            "client_id": CLIENT_ID,
+        }
+
+    def test_revokes_the_rotated_refresh_token_after_a_refresh(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        jar = Jar()
+        sign_in_embedded(auth, issuer, Tokens(issuer, expires_in=30), jar)
+        jar.apply(auth.refresh(req("/projects", jar.header)).set_cookies)
+        auth.handle(req("/api/auth/logout", jar.header, method="POST"))
+        assert form_of(issuer.revoke_calls[0])["token"] == "refresh-token-2"
+
+    def test_an_organization_switch_keeps_it_embedded(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        jar = Jar()
+        sign_in_embedded(auth, issuer, Tokens(issuer), jar)
+        switched = auth.handle(req(auth.switch_organization_path("org_9", "/team"), jar.header))
+        assert switched is not None
+        jar.apply(switched.set_cookies)
+        auth.handle(req("/api/auth/logout", jar.header, method="POST"))
+        assert len(issuer.revoke_calls) == 1
+
+    def test_still_signs_out_locally_when_the_issuer_cannot_be_reached_to_revoke(
+        self, issuer: MockIssuer, warnings_log: pytest.LogCaptureFixture
+    ) -> None:
+        auth = make_auth(issuer)
+        jar = Jar()
+        sign_in_embedded(auth, issuer, Tokens(issuer), jar)
+        issuer.fail_revoke = True
+        res = auth.handle(req("/api/auth/logout", jar.header, method="POST"))
+        assert res is not None
+        jar.apply(res.set_cookies)
+        assert res.header("location") == f"{APP}/"
+        assert "pontive_session" not in jar.cookies
+        assert "revoke" in warnings_log.text
+
+    def test_leaves_a_hosted_sign_ins_logout_as_it_was(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        jar, _ = sign_in(auth, Tokens(issuer))
+        res = auth.handle(req("/api/auth/logout", jar.header, method="POST"))
+        assert res is not None and urlsplit(res.header("location") or "").path == "/oauth2/logout"
+        assert issuer.revoke_calls == []
+
+    async def test_async_embedded_sign_in(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        tokens = Tokens(issuer)
+        jar = Jar()
+        body = json.dumps({"app_id": CLIENT_ID, "authorization_request": {"return_to": "/x"}}).encode()
+        headers = {"sec-fetch-site": "same-origin", "content-type": "application/json"}
+        res = await auth.ahandle(AuthRequest("POST", APP + START, headers, body))
+        assert res is not None and res.status == 201
+        jar.apply(res.set_cookies)
+        pushed = form_of(issuer.par_calls[0])
+        tokens.nonce = pushed["nonce"]
+        cb = await auth.ahandle(req(f"/api/auth/callback?code=c1&state={pushed['state']}", jar.header))
+        assert cb is not None and cb.header("location") == f"{APP}/x"
+        jar.apply(cb.set_cookies)
+        out = await auth.ahandle(req("/api/auth/logout", jar.header, method="POST"))
+        assert out is not None and len(issuer.revoke_calls) == 1
+
+
+EVENTS = "/api/auth/v1/frontend/authflows/signin/events"
+
+
+def forward(
+    auth: ServerAuth, path: str = EVENTS, *, body: bytes = b"{}", headers: dict[str, str] | None = None, **more: str
+) -> AuthResponse | None:
+    """A POST from the page to the frontend API through the SDK's route. ``a_b`` names the header ``a-b``."""
+    h = {k.replace("_", "-"): v for k, v in {**(headers or {}), **more}.items()}
+    return auth.handle(AuthRequest("POST", APP + path, h, body))
+
+
+class TestFrontendApi:
+    """The frontend API through the SDK's route (pontive-spec 52 §6.1)."""
+
+    def test_forwards_under_base_path_leaving_the_apps_own_cookies_behind(self, issuer: MockIssuer) -> None:
+        res = forward(
+            make_auth(issuer),
+            f"{EVENTS}?locale=de",
+            body=json.dumps({"app_id": CLIENT_ID}).encode(),
+            cookie="pontive_session=s0; pontive_session.1=s1; pontive_session_tx=t; __Host-pontive_flow=f1; other=1; other=2",
+            content_type="application/json",
+            origin=APP,
+            user_agent="Browser/1.0",
+            x_forwarded_for="203.0.113.9",
+        )
+        assert res is not None and res.status == 201 and res.json() == {"ok": True}
+        # Each cookie the auth server set comes back as it was set, Expires and all.
+        assert res.set_cookies == [
+            "__Host-pontive_flow=f2; Path=/; Secure; HttpOnly; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
+            "__Host-pontive_flow_hint=1; Path=/; Secure",
+        ]
+        # Describes the body as it was received, which is not the body handed on.
+        assert res.header("content-length") is None
+
+        assert len(issuer.frontend_calls) == 1
+        sent = issuer.frontend_calls[0]
+        assert str(sent.url) == f"{ISSUER}/v1/frontend/authflows/signin/events?locale=de"
+        # Only a start is bound to an authorization request: this pushes nothing.
+        assert issuer.par_calls == []
+        assert sent.method == "POST" and sent.content == json.dumps({"app_id": CLIENT_ID}).encode()
+        assert sent.headers["cookie"] == "__Host-pontive_flow=f1; other=1; other=2"
+        assert sent.headers["origin"] == APP and sent.headers["user-agent"] == "Browser/1.0"
+        assert sent.headers["host"] == "acme.auth.us.pontive.test"
+        assert sent.headers["x-forwarded-for"] == "203.0.113.9"
+        assert (sent.headers["x-forwarded-proto"], sent.headers["x-forwarded-host"]) == ("https", "app.acme.test")
+        # The app vouches for its user's address with its credentials (pontive-spec 52 §14.4).
+        assert sent.headers["x-pontive-client-ip"] == "203.0.113.9"
+        assert sent.headers["x-pontive-forwarder-authorization"] == BASIC
+
+    def test_drops_what_describes_the_hop_and_keeps_what_a_proxy_in_front_wrote(self, issuer: MockIssuer) -> None:
+        forward(
+            make_auth(issuer),
+            connection="keep-alive",
+            keep_alive="timeout=5",
+            te="trailers",
+            accept_encoding="gzip",
+            content_length="2",
+            host="app.acme.test",
+            x_forwarded_proto="http",
+            x_forwarded_host="public.acme.test",
+        )
+        sent = issuer.frontend_calls[0].headers
+        for name in ("connection", "keep-alive", "te", "accept-encoding"):
+            assert name not in sent, name
+        assert sent["host"] == "acme.auth.us.pontive.test" and sent["content-length"] == "2"
+        assert (sent["x-forwarded-proto"], sent["x-forwarded-host"]) == ("http", "public.acme.test")
+
+    @pytest.mark.parametrize(
+        ("hops", "chain", "address"),
+        [
+            # What the client sent, then what the CDN and the load balancer appended.
+            (1, "198.51.100.66, 203.0.113.7, 130.176.1.2", "130.176.1.2"),
+            (2, "198.51.100.66, 203.0.113.7, 130.176.1.2", "203.0.113.7"),
+            # Fewer entries than proxies: the furthest any of them saw.
+            (2, "203.0.113.7", "203.0.113.7"),
+        ],
+    )
+    def test_the_address_is_the_entry_proxy_hops_places_from_the_end(
+        self, issuer: MockIssuer, hops: int, chain: str, address: str
+    ) -> None:
+        forward(make_auth(issuer, proxy_hops=hops), x_forwarded_for=chain)
+        assert issuer.frontend_calls[0].headers["x-pontive-client-ip"] == address
+
+    @pytest.mark.parametrize(
+        ("headers", "address"),
+        [
+            ({"x_real_ip": "203.0.113.8"}, "203.0.113.8"),
+            ({"x_forwarded_for": "203.0.113.9:51234"}, "203.0.113.9"),
+            ({"x_forwarded_for": "[2001:db8::1]:443"}, "2001:db8::1"),
+            ({"x_forwarded_for": "2001:db8::2"}, "2001:db8::2"),
+        ],
+    )
+    def test_the_address_is_x_real_ip_without_a_chain_and_never_has_a_port(
+        self, issuer: MockIssuer, headers: dict[str, str], address: str
+    ) -> None:
+        forward(make_auth(issuer), headers=headers)
+        assert issuer.frontend_calls[0].headers["x-pontive-client-ip"] == address
+
+    def test_replaces_whatever_the_browser_sent_under_the_same_names(self, issuer: MockIssuer) -> None:
+        forward(
+            make_auth(issuer),
+            x_forwarded_for="203.0.113.7",
+            x_pontive_client_ip="192.0.2.1",
+            x_pontive_client_user_agent="forged",
+            x_pontive_forwarder_authorization="Basic Zm9yZ2VkOnNlY3JldA==",
+        )
+        sent = issuer.frontend_calls[0].headers
+        assert sent["x-pontive-client-ip"] == "203.0.113.7"
+        assert "x-pontive-client-user-agent" not in sent
+        assert sent["x-pontive-forwarder-authorization"] == BASIC
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"x_forwarded_for": "unknown"},
+            {"x_real_ip": "999.1.1.1"},
+            {"x_forwarded_for": "2001:db8::g"},
+            {"x_forwarded_for": "fe80::1%eth0"},
+            {"x_pontive_client_ip": "192.0.2.1"},
+        ],
+    )
+    def test_vouches_for_nothing_without_an_address(self, issuer: MockIssuer, headers: dict[str, str]) -> None:
+        forward(make_auth(issuer), headers=headers)
+        sent = issuer.frontend_calls[0].headers
+        assert "x-pontive-client-ip" not in sent and "x-pontive-forwarder-authorization" not in sent
+
+    def test_proxy_hops_from_the_environment(self, issuer: MockIssuer) -> None:
+        assert make_auth(issuer).proxy_hops == 1
+        assert make_auth(issuer, env={"PONTIVE_PROXY_HOPS": " 2 "}).proxy_hops == 2
+        assert make_auth(issuer, env={"PONTIVE_PROXY_HOPS": "2"}, proxy_hops=3).proxy_hops == 3
+
+    @pytest.mark.parametrize("hops", [0, -1, 1.5, float("nan"), True, "2"])
+    def test_refuses_a_proxy_hops_that_is_not_a_whole_number(self, issuer: MockIssuer, hops: Any) -> None:
+        with pytest.raises(ConfigurationError, match="proxy_hops must be a whole number"):
+            make_auth(issuer, proxy_hops=hops)
+
+    @pytest.mark.parametrize("value", ["0", "-1", "1.5", "two", "nan", "inf"])
+    def test_refuses_a_pontive_proxy_hops_that_is_not_one(self, issuer: MockIssuer, value: str) -> None:
+        with pytest.raises(ConfigurationError, match="PONTIVE_PROXY_HOPS"):
+            make_auth(issuer, env={"PONTIVE_PROXY_HOPS": value})
+
+    def test_sends_no_cookie_header_when_only_the_apps_own_cookies_were_sent(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        res = auth.handle(req("/api/auth/v1/frontend/instance", "pontive_session=s0; pontive_session_tx=t"))
+        assert res is not None
+        assert str(issuer.frontend_calls[0].url) == f"{ISSUER}/v1/frontend/instance"
+        assert "cookie" not in issuer.frontend_calls[0].headers
+        assert issuer.frontend_calls[0].content == b""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/auth/v1/frontendx",
+            "/api/auth/v1/me/sessions",
+            "/api/auth/oauth2/token",
+            "/api/auth/v1/frontend/../../oauth2/token",
+            "/api/auth/v1/frontend/%2e%2e/%2E%2e/oauth2/token",
+            "/api/auth/v1/frontend/..\\..\\oauth2/token",
+            "/api/auth/v1/frontend/..%2f..%2foauth2/token",
+            "/api/auth/v1/frontend/..%5C..%5Coauth2/token",
+            "/api/auth/v1/frontend/authflows/signin%2F..%2F..%2Fx/start",
+            "/v1/frontend/instance",
+        ],
+    )
+    def test_carries_nothing_outside_the_frontend_api(self, issuer: MockIssuer, path: str) -> None:
+        auth = make_auth(issuer)
+        assert auth.handle(req(path)) is None
+        assert auth.handle(req(path, method="POST")) is None
+        assert issuer.frontend_calls == [] and issuer.start_calls == []
+
+    def test_nothing_is_forwarded_in_browser_mode(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer, client_secret=None, session_secret=None)
+        assert auth.handle(req("/api/auth/v1/frontend/instance")) is None
+        assert not auth.forwards_body(AuthRequest("POST", APP + EVENTS))
+
+    def test_names_the_requests_whose_body_it_needs(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        assert auth.forwards_body(AuthRequest("POST", APP + START))
+        assert auth.forwards_body(AuthRequest("POST", APP + "/api/auth/v1/frontend"))
+        assert not auth.forwards_body(AuthRequest("GET", APP + EVENTS))
+        assert not auth.forwards_body(AuthRequest("POST", APP + "/api/auth/logout"))
+        assert not auth.forwards_body(AuthRequest("POST", APP + "/api/auth/v1/frontend/../logout"))
+
+    def test_answers_502_when_the_issuer_cannot_be_reached(
+        self, issuer: MockIssuer, warnings_log: pytest.LogCaptureFixture
+    ) -> None:
+        issuer.fail_frontend = True
+        res = make_auth(issuer).handle(req("/api/auth/v1/frontend/instance"))
+        assert res is not None and res.status == 502
+        assert "could not reach the auth server" in warnings_log.text
+
+    def test_never_follows_a_redirect_whatever_the_apps_client_does(self, issuer: MockIssuer) -> None:
+        client = httpx.Client(transport=httpx.MockTransport(issuer.handler), follow_redirects=True)
+        res = make_auth(issuer, http_client=client).handle(req("/api/auth/v1/frontend/redirect"))
+        assert res is not None and res.status == 302
+        assert res.header("location") == f"{ISSUER}/oauth2/jwks.json"
+        assert issuer.count("/oauth2/jwks.json") == 0
+
+    def test_the_apps_client_keeps_none_of_the_users_cookies(self, issuer: MockIssuer) -> None:
+        client = issuer.client()
+        auth = make_auth(issuer, http_client=client)
+        client.cookies.set("mine", "1", domain="api.acme.test")
+        forward(auth)
+        jar = Jar()
+        jar.apply(start(auth, {}, jar).set_cookies)
+        assert [c.name for c in client.cookies.jar] == ["mine"]
+
+    async def test_async_forward(self, issuer: MockIssuer) -> None:
+        client = issuer.async_client()
+        auth = make_auth(issuer, async_http_client=client)
+        res = await auth.ahandle(AuthRequest("POST", APP + EVENTS, {"x-forwarded-for": "203.0.113.9"}, b'{"a":1}'))
+        assert res is not None and res.status == 201 and len(res.set_cookies) == 2
+        assert issuer.frontend_calls[0].content == b'{"a":1}'
+        assert issuer.frontend_calls[0].headers["x-pontive-client-ip"] == "203.0.113.9"
+        assert list(client.cookies.jar) == []
+
+
+class TestPendingSignIns:
+    """Sign-ins pending at once in one browser (pontive-spec 52 §14.3)."""
+
+    @staticmethod
+    def begin(auth: ServerAuth, jar: Jar, return_to: str) -> dict[str, str]:
+        """A hosted sign-in begun: its state and nonce, its transaction now in the jar."""
+        login = auth.handle(req(f"/api/auth/login?returnTo={quote(return_to)}", jar.header))
+        assert login is not None
+        jar.apply(login.set_cookies)
+        q = parse_qs(urlsplit(login.header("location") or "").query)
+        return {"state": q["state"][0], "nonce": q["nonce"][0]}
+
+    @staticmethod
+    def complete(auth: ServerAuth, tokens: Tokens, jar: Jar, begun: dict[str, str]) -> str | None:
+        tokens.nonce = begun["nonce"]
+        cb = auth.handle(req(f"/api/auth/callback?code=c1&state={begun['state']}", jar.header))
+        assert cb is not None
+        jar.apply(cb.set_cookies)
+        return cb.header("location")
+
+    def test_completes_an_earlier_sign_in_after_a_later_one_began(self, issuer: MockIssuer) -> None:
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        first = self.begin(auth, jar, "/first")
+        second = self.begin(auth, jar, "/second")
+        assert self.complete(auth, tokens, jar, first) == f"{APP}/first"
+        # Only the ended one is gone: the other is still pending.
+        assert "pontive_session_tx" in jar.cookies
+        assert self.complete(auth, tokens, jar, second) == f"{APP}/second"
+        assert "pontive_session_tx" not in jar.cookies
+
+    def test_uses_each_one_once(self, issuer: MockIssuer) -> None:
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        begun = self.begin(auth, jar, "/once")
+        assert self.complete(auth, tokens, jar, begun) == f"{APP}/once"
+        assert self.complete(auth, tokens, jar, begun) == INVALID_STATE
+
+    def test_leaves_the_pending_ones_alone_on_a_callback_whose_state_is_none_of_theirs(
+        self, issuer: MockIssuer
+    ) -> None:
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        begun = self.begin(auth, jar, "/kept")
+        forged = auth.handle(req("/api/auth/callback?code=c1&state=forged", jar.header))
+        assert forged is not None and forged.header("location") == INVALID_STATE
+        jar.apply(forged.set_cookies)
+        assert self.complete(auth, tokens, jar, begun) == f"{APP}/kept"
+
+    def test_never_completes_a_sign_in_from_a_callback_without_a_state(self, issuer: MockIssuer) -> None:
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        tokens.nonce = self.begin(auth, jar, "/x")["nonce"]
+        cb = auth.handle(req("/api/auth/callback?code=c1", jar.header))
+        # Refused, and the page's Try again goes back to where it began.
+        assert cb is not None and cb.header("location") == f"{INVALID_STATE}&returnTo=%2Fx"
+        assert tokens.calls == []
+
+    def test_keeps_the_four_newest_the_oldest_going_first(self, issuer: MockIssuer) -> None:
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        begun = [self.begin(auth, jar, f"/p{i}") for i in range(5)]
+        assert self.complete(auth, tokens, jar, begun[0]) == INVALID_STATE
+        for i in range(4, 0, -1):
+            assert self.complete(auth, tokens, jar, begun[i]) == f"{APP}/p{i}"
+
+    def test_drops_one_older_than_the_transactions_ten_minutes(
+        self, issuer: MockIssuer, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The issuer's tokens are minted on the same clock.
+        monkeypatch.setattr(time, "time", clock.now)
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        old = self.begin(auth, jar, "/old")
+        clock.advance(9 * 60)
+        recent = self.begin(auth, jar, "/recent")
+        clock.advance(2 * 60)
+        assert self.complete(auth, tokens, jar, old) == INVALID_STATE
+        assert self.complete(auth, tokens, jar, recent) == f"{APP}/recent"
+
+    def test_stays_under_a_cookies_size_dropping_the_oldest_to_keep_the_newest(self, issuer: MockIssuer) -> None:
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        long = "/" + "a" * 900
+        begun = [self.begin(auth, jar, f"{long}{i}") for i in range(4)]
+        assert len(jar.cookies["pontive_session_tx"]) < 3800
+        assert self.complete(auth, tokens, jar, begun[3]) == f"{APP}{long}3"
+        assert self.complete(auth, tokens, jar, begun[0]) == INVALID_STATE
+
+    def test_completes_the_sign_in_on_screen_after_a_start_for_another_page(self, issuer: MockIssuer) -> None:
+        # The sign-in page's flow, then a start for the sign-up page a switch went
+        # to, which the user never took: the sign-in still completes.
+        auth, tokens, jar = make_auth(issuer), Tokens(issuer), Jar()
+        jar.apply(start(auth, {"return_to": "/signed-in"}, jar).set_cookies)
+        signin = form_of(issuer.par_calls[0])
+        signup = "/api/auth/v1/frontend/authflows/signup/start"
+        jar.apply(start(auth, {"return_to": "/signed-up"}, jar, path=signup).set_cookies)
+        tokens.nonce = signin["nonce"]
+        cb = auth.handle(req(f"/api/auth/callback?code=c1&state={signin['state']}", jar.header))
+        assert cb is not None and cb.header("location") == f"{APP}/signed-in"
+
+    def test_the_cookie_is_pontive_servers_shape(self, issuer: MockIssuer) -> None:
+        auth, jar = make_auth(issuer), Jar()
+        self.begin(auth, jar, "/hosted")
+        jar.apply(start(auth, {"return_to": "/embedded"}, jar).set_cookies)
+        sealed = unseal(jar.cookies["pontive_session_tx"], SESSION_SECRET)
+        assert sealed is not None
+        embedded, hosted = sealed["pending"]
+        assert set(hosted) == {
+            "state",
+            "verifier",
+            "nonce",
+            "returnTo",
+            "popup",
+            "redirectUri",
+            "previewCallback",
+            "at",
+        }
+        assert set(embedded) == {*hosted, "embedded"} and embedded["embedded"] is True
+        assert (embedded["returnTo"], hosted["returnTo"]) == ("/embedded", "/hosted")

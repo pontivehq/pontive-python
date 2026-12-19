@@ -18,16 +18,21 @@ HeadersLike = Mapping[str, str] | Sequence[tuple[str, str]] | httpx.Headers
 
 class AuthRequest:
     """
-    A request as the server received it: its method, its absolute URL and its
-    headers (case-insensitive).
+    A request as the server received it: its method, its absolute URL, its
+    headers (case-insensitive) and, where the SDK needs it, its body.
+
+    ``body`` is read only for a request :meth:`ServerAuth.forwards_body
+    <pontive.ServerAuth.forwards_body>` names, one the SDK forwards to the auth
+    server's frontend API; None for everything else.
     """
 
-    __slots__ = ("headers", "method", "url")
+    __slots__ = ("body", "headers", "method", "url")
 
-    def __init__(self, method: str, url: str, headers: HeadersLike | None = None) -> None:
+    def __init__(self, method: str, url: str, headers: HeadersLike | None = None, body: bytes | None = None) -> None:
         self.method = method.upper()
         self.url = url
         self.headers = httpx.Headers(headers if headers is not None else {})
+        self.body = body
 
     @property
     def path(self) -> str:
