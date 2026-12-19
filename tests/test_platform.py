@@ -118,7 +118,7 @@ PREVIEW = {
 
 def test_a_project_upgrade_takes_the_preview_token_back() -> None:
     def answer(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET":
+        if request.url.path.endswith("/upgrade/preview"):
             return httpx.Response(200, json=PREVIEW)
         return httpx.Response(200, json={"object": "project", "id": "proj_1", "tenancy_mode": "b2b"})
 
@@ -135,6 +135,7 @@ def test_a_project_upgrade_takes_the_preview_token_back() -> None:
     assert charges["b2b_project_recurring"] == "90.00"
     project = platform.projects.upgrade("proj_1", {"token": preview["token"]})
     assert project["tenancy_mode"] == "b2b"
+    assert rec.calls[0].method == "POST" and rec.calls[0].url.path == "/v1/projects/proj_1/upgrade/preview"
     assert rec.calls[1].method == "POST" and rec.calls[1].url.path == "/v1/projects/proj_1/upgrade"
     assert rec.calls[1].content == b'{"token":"1765790400.abc"}'
 

@@ -177,22 +177,22 @@ def templates(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json={"object": "list", "data": [TEMPLATE], "pagination": {"page": 1, "total_pages": 2}})
 
 
-def test_catalog_templates_are_listed_and_rendered() -> None:
+def test_catalog_templates_are_listed_and_previewed() -> None:
     client, calls = sync(templates)
     assert [template["key"] for template in client.billing.catalog.templates.list(limit=1)] == [
         "ai_credits_starter",
         "seats",
     ]
-    rendered = client.billing.catalog.templates.render(
+    rendered = client.billing.catalog.templates.preview(
         "ai_credits_starter", {"version": "2026-12", "parameters": {"key_prefix": "acme", "agent_price": "25"}}
     )
     assert rendered["document"]["template"] == {"key": "ai_credits_starter", "version": "2026-12"}
-    client.billing.catalog.templates.render("ai_credits_starter")  # the latest version at its defaults
+    client.billing.catalog.templates.preview("ai_credits_starter")  # the latest version at its defaults
     assert [(r.method, r.url.path, dict(r.url.params)) for r in calls] == [
         ("GET", "/v1/billing/catalog/templates", {"limit": "1"}),
         ("GET", "/v1/billing/catalog/templates", {"limit": "1", "page": "2"}),
-        ("POST", "/v1/billing/catalog/templates/ai_credits_starter/render", {}),
-        ("POST", "/v1/billing/catalog/templates/ai_credits_starter/render", {}),
+        ("POST", "/v1/billing/catalog/templates/ai_credits_starter/preview", {}),
+        ("POST", "/v1/billing/catalog/templates/ai_credits_starter/preview", {}),
     ]
     assert json.loads(calls[2].content) == {
         "version": "2026-12",
@@ -212,7 +212,7 @@ async def test_async_templates_and_agent_limits() -> None:
     )
     keys = [template["key"] async for template in client.billing.catalog.templates.list()]
     assert keys == ["ai_credits_starter", "seats"]
-    rendered = await client.billing.catalog.templates.render(
+    rendered = await client.billing.catalog.templates.preview(
         "ai_credits_starter", {"parameters": {"key_prefix": "acme"}}
     )
     assert rendered["document"]["pontive_document"] == "billing-catalog/v1"

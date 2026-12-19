@@ -1007,7 +1007,7 @@ client.billing.catalog.import_({"template": {**update, "version": plan["template
 ```
 
 `templates.get_version(key, version)` reads one version's parameters, the
-latest or an older one: a render or an import naming an older version takes
+latest or an older one: a preview or an import naming an older version takes
 that version's parameters and refuses any other. A released version is never
 removed, but applying an older one is no rollback: it only appends its prices
 from `effective_at`, and models a newer version added stay.
@@ -1019,7 +1019,7 @@ first of its version's month on a rate card priced earlier, raises
 too. A future `effective_at` schedules the change: until then, a model new in
 the version is priced at the rate card's default rate.
 
-`templates.render(key, body)` still answers the document, headed by
+`templates.preview(key, body)` still answers the document, headed by
 `"template": {"key", "version", "parameters"}`, to read or edit before
 importing it as `document`; with no body it renders the latest version at its
 defaults. An unknown template or version is `NotFoundError`
