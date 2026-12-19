@@ -1565,8 +1565,8 @@
       "renders": [
         {
           "dialect": "postgres",
-          "select": "(d.ancestor_ids && $1::text[]) AS can_update, (1=0) AS can_delete",
-          "where": "(d.ancestor_ids && $2::text[] OR d.id = ANY($3))",
+          "select": "(d.ancestor_ids && $1) IS TRUE AS can_update, (1=0) AS can_delete",
+          "where": "(d.ancestor_ids && $2 OR d.id = ANY($3))",
           "params": [
             [
               "folder:fin"
@@ -1581,8 +1581,8 @@
         },
         {
           "dialect": "mysql",
-          "select": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON))) AS can_update, (1=0) AS can_delete",
-          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "select": "(JSON_OVERLAPS(d.ancestor_ids, ?)) IS TRUE AS can_update, (1=0) AS can_delete",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, ?) OR d.id IN (?))",
           "params": [
             "[\"folder:fin\"]",
             "[\"folder:fin\"]",
@@ -1591,7 +1591,7 @@
         },
         {
           "dialect": "sqlite",
-          "select": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?))) AS can_update, (1=0) AS can_delete",
+          "select": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?))) IS TRUE AS can_update, (1=0) AS can_delete",
           "where": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)) OR d.id IN (?))",
           "params": [
             "folder:fin",
@@ -1602,8 +1602,8 @@
         {
           "dialect": "postgres",
           "param_start": 3,
-          "select": "(d.ancestor_ids && $3::text[]) AS can_update, (1=0) AS can_delete",
-          "where": "(d.ancestor_ids && $4::text[] OR d.id = ANY($5))",
+          "select": "(d.ancestor_ids && $3) IS TRUE AS can_update, (1=0) AS can_delete",
+          "where": "(d.ancestor_ids && $4 OR d.id = ANY($5))",
           "params": [
             [
               "folder:fin"
@@ -1619,7 +1619,7 @@
         {
           "dialect": "postgres",
           "expand_lists": true,
-          "select": "(d.ancestor_ids && ARRAY[$1]::text[]) AS can_update, (1=0) AS can_delete",
+          "select": "(d.ancestor_ids && ARRAY[$1]::text[]) IS TRUE AS can_update, (1=0) AS can_delete",
           "where": "(d.ancestor_ids && ARRAY[$2]::text[] OR d.id IN ($3))",
           "params": [
             "folder:fin",
@@ -1775,7 +1775,7 @@
         {
           "dialect": "postgres",
           "select": "",
-          "where": "(d.ancestor_ids && $1::text[])",
+          "where": "(d.ancestor_ids && $1)",
           "params": [
             [
               "folder:12"
@@ -1785,7 +1785,7 @@
         {
           "dialect": "mysql",
           "select": "",
-          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)))",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, ?))",
           "params": [
             "[\"folder:12\"]"
           ]
@@ -1985,7 +1985,7 @@
         {
           "dialect": "postgres",
           "select": "",
-          "where": "(d.org_id = ANY($1) OR d.ancestor_ids && $2::text[] OR d.id = ANY($3))",
+          "where": "(d.org_id = ANY($1) OR d.ancestor_ids && $2 OR d.id = ANY($3))",
           "params": [
             [
               "acct-3"
@@ -2002,7 +2002,7 @@
         {
           "dialect": "mysql",
           "select": "",
-          "where": "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?, ?))",
+          "where": "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, ?) OR d.id IN (?, ?))",
           "params": [
             "acct-3",
             "[\"folder:fin-2026\"]",
@@ -2310,7 +2310,7 @@
         {
           "dialect": "postgres",
           "select": "",
-          "where": "(d.ancestor_ids && $1::text[] OR d.id = ANY($2))",
+          "where": "(d.ancestor_ids && $1 OR d.id = ANY($2))",
           "params": [
             [
               "res_fin"
@@ -2323,7 +2323,7 @@
         {
           "dialect": "mysql",
           "select": "",
-          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, ?) OR d.id IN (?))",
           "params": [
             "[\"res_fin\"]",
             "res_d9"
@@ -2479,7 +2479,7 @@
         {
           "dialect": "postgres",
           "select": "",
-          "where": "(d.ancestor_ids && $1::text[] OR d.id = ANY($2))",
+          "where": "(d.ancestor_ids && $1 OR d.id = ANY($2))",
           "params": [
             [
               "folder:fin",
@@ -2493,7 +2493,7 @@
         {
           "dialect": "mysql",
           "select": "",
-          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, ?) OR d.id IN (?))",
           "params": [
             "[\"folder:fin\",\"folder:mkt\"]",
             "fin"
@@ -2899,7 +2899,7 @@
       "renders": [
         {
           "dialect": "postgres",
-          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) IS TRUE AS can_update",
           "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($2) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id = ANY($3))",
           "params": [
             [
@@ -2915,7 +2915,7 @@
         },
         {
           "dialect": "mysql",
-          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) IS TRUE AS can_update",
           "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN (?))",
           "params": [
             "fin",
@@ -2925,7 +2925,7 @@
         },
         {
           "dialect": "sqlite",
-          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) IS TRUE AS can_update",
           "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN (?))",
           "params": [
             "fin",
@@ -2936,7 +2936,7 @@
         {
           "dialect": "postgres",
           "param_start": 3,
-          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($3) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($3) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) IS TRUE AS can_update",
           "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($4) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id = ANY($5))",
           "params": [
             [
@@ -2953,7 +2953,7 @@
         {
           "dialect": "postgres",
           "expand_lists": true,
-          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN ($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN ($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) IS TRUE AS can_update",
           "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN ($2) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN ($3))",
           "params": [
             "fin",
@@ -3238,7 +3238,7 @@
         {
           "dialect": "postgres",
           "select": "",
-          "where": "(d.ancestor_ids && $1::text[] OR d.id = ANY($2))",
+          "where": "(d.ancestor_ids && $1 OR d.id = ANY($2))",
           "params": [
             [
               "folder:été",
@@ -3253,7 +3253,7 @@
         {
           "dialect": "mysql",
           "select": "",
-          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, ?) OR d.id IN (?))",
           "params": [
             "[\"folder:été\",\"folder:x\\\"y\",\"folder:line sep\\ttab\\\\\"]",
             "doc-é<&>"
@@ -3268,6 +3268,317 @@
             "folder:x\"y",
             "folder:line sep\ttab\\",
             "doc-é<&>"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ids are compared as stored",
+      "about": "Ids differing only by case or accent are other ids: ACCT-7 and àcct-7 are not acct-7, DOC-E and doc-é not doc-e, folder Fin not fin. In MySQL the copy's id, organization and parent columns take a binary collation (§5.4).",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [
+            {
+              "type": "org",
+              "external_id": "acct-7"
+            }
+          ],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-e"
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-e",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9"
+          ],
+          "parent": null
+        },
+        {
+          "id": "DOC-E",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-é",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-a",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-b",
+          "organization": "ACCT-7",
+          "ancestors": [
+            "org:ACCT-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-c",
+          "organization": "àcct-7",
+          "ancestors": [
+            "org:àcct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-f",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-g",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3",
+            "folder:Fin"
+          ],
+          "parent": "Fin"
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-a",
+          "doc-e",
+          "doc-f"
+        ],
+        "explain": {
+          "doc-e": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "external_id": "doc-e"
+            }
+          },
+          "DOC-E": null,
+          "doc-é": null,
+          "doc-a": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7"
+            }
+          },
+          "doc-b": null,
+          "doc-c": null,
+          "doc-f": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false
+            }
+          },
+          "doc-g": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.org_id = ANY($1) OR d.ancestor_ids && $2 OR d.id = ANY($3))",
+          "params": [
+            [
+              "acct-7"
+            ],
+            [
+              "folder:fin"
+            ],
+            [
+              "doc-e"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, ?) OR d.id IN (?))",
+          "params": [
+            "acct-7",
+            "[\"folder:fin\"]",
+            "doc-e"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.org_id IN (?) OR EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)) OR d.id IN (?))",
+          "params": [
+            "acct-7",
+            "folder:fin",
+            "doc-e"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a flag is false, never NULL",
+      "about": "A NULL organization or ancestors column makes a condition NULL, which a WHERE reads as false; an action column is IS TRUE, so its flag is false.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "all",
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "organizations": [
+                {
+                  "type": "org",
+                  "external_id": "acct-7"
+                }
+              ],
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false
+                }
+              ]
+            }
+          }
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        },
+        "actions": [
+          [
+            "doc:update",
+            "can_update"
+          ]
+        ]
+      },
+      "rows": [
+        {
+          "id": "doc-own",
+          "organization": null,
+          "ancestors": null,
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": null,
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-9",
+          "doc-own"
+        ],
+        "explain": {
+          "doc-own": {
+            "matched": "all"
+          },
+          "doc-1": {
+            "matched": "all"
+          },
+          "doc-9": {
+            "matched": "all"
+          }
+        },
+        "flags": {
+          "can_update": [
+            "doc-1"
+          ]
+        },
+        "explain_actions": {
+          "doc:update": {
+            "doc-own": null,
+            "doc-1": {
+              "matched": "organization",
+              "entry": {
+                "type": "org",
+                "external_id": "acct-7"
+              }
+            },
+            "doc-9": null
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "(d.org_id = ANY($1) OR d.ancestor_ids && $2) IS TRUE AS can_update",
+          "where": "(1=1)",
+          "params": [
+            [
+              "acct-7"
+            ],
+            [
+              "folder:fin"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, ?)) IS TRUE AS can_update",
+          "where": "(1=1)",
+          "params": [
+            "acct-7",
+            "[\"folder:fin\"]"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "(d.org_id IN (?) OR EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?))) IS TRUE AS can_update",
+          "where": "(1=1)",
+          "params": [
+            "acct-7",
+            "folder:fin"
           ]
         }
       ]

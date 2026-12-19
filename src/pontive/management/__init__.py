@@ -35,7 +35,8 @@ would leave a rate series unpriced raises :class:`EffectiveAtBeforeRatesError`.
 ``client.authz.filter`` asks which rows of a type a subject may act on, for
 your own copy of your organizations and resources (pontive-spec 60), and gives
 a :class:`ResourceFilter`: ``to_sql`` renders it for Postgres, MySQL or SQLite,
-``explain`` says why a row is admitted. :meth:`ResourceFilter.from_answer`
+``explain`` says why a row is admitted, and ``pontive.sqlalchemy.to_sqlalchemy``
+and ``pontive.django.to_django`` give it for those ORMs. :meth:`ResourceFilter.from_answer`
 reads an answer fetched or cached elsewhere. Anything it cannot read or render
 raises :class:`ResourceFilterError`.
 """

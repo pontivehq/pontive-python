@@ -13,7 +13,8 @@ Pontive SDK for Python.
 - ``pontive.ai``: metered LLM calls through the ``anthropic`` and ``openai`` SDKs, bound per request
   with ``client.ai.from_token(principal).bind(…)`` (pontive-spec 57 §7.3).
 
-Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, ``pontive.mcp``.
+Framework adapters: ``pontive.fastapi``, ``pontive.flask``, ``pontive.django``, ``pontive.mcp``; a
+resource filter for an ORM: ``pontive.sqlalchemy``, ``pontive.django``.
 """
 
 from ._env import PONTIVE_ENV

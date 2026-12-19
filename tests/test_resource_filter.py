@@ -303,19 +303,19 @@ def test_paramstyle_defaults_and_refusals() -> None:
         "(d.org_id IN (?) OR EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)))"
     )
     assert ORGS.to_sql(dialect="mysql", columns=COLUMNS).where == (
-        "(d.org_id IN (%s) OR JSON_OVERLAPS(d.ancestor_ids, CAST(%s AS JSON)))"
+        "(d.org_id IN (%s) OR JSON_OVERLAPS(d.ancestor_ids, %s))"
     )
     assert ORGS.to_sql(dialect="mysql", columns=COLUMNS, paramstyle="qmark").where == (
-        "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)))"
+        "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, ?))"
     )
     assert ORGS.to_sql(dialect="postgres", columns=COLUMNS, paramstyle="format") == SqlFragments(
-        "", "(d.org_id = ANY(%s) OR d.ancestor_ids && %s::text[])", [["acct-3"], ["folder:fin"]]
+        "", "(d.org_id = ANY(%s) OR d.ancestor_ids && %s)", [["acct-3"], ["folder:fin"]]
     )
     assert ORGS.to_sql(dialect="postgres", columns=COLUMNS, paramstyle="format", expand_lists=True).where == (
         "(d.org_id IN (%s) OR d.ancestor_ids && ARRAY[%s]::text[])"
     )
     assert ORGS.to_sql(dialect="postgres", columns=COLUMNS, paramstyle="numeric", param_start=4).where == (
-        "(d.org_id = ANY($4) OR d.ancestor_ids && $5::text[])"
+        "(d.org_id = ANY($4) OR d.ancestor_ids && $5)"
     )
 
     # Postgres has no default: asyncpg's $1 and psycopg's %s are both Postgres.
@@ -354,8 +354,8 @@ def test_format_doubles_a_percent_in_the_callers_names() -> None:
     actions = {"doc:update": "can%"}
     plain = f.to_sql(dialect="mysql", paramstyle="qmark", columns=columns, hierarchy=hierarchy, actions=actions)
     escaped = f.to_sql(dialect="mysql", paramstyle="format", columns=columns, hierarchy=hierarchy, actions=actions)
-    assert plain.select == "(d.org% IS NULL OR d.org% NOT IN (?)) AS can%"
-    assert escaped.select == "(d.org%% IS NULL OR d.org%% NOT IN (%s)) AS can%%"
+    assert plain.select == "(d.org% IS NULL OR d.org% NOT IN (?)) IS TRUE AS can%"
+    assert escaped.select == "(d.org%% IS NULL OR d.org%% NOT IN (%s)) IS TRUE AS can%%"
     assert escaped.where == (
         "(d.par%% IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id%% FROM fold%% t WHERE t.id%% IN (%s) "
         "UNION SELECT t.id%% FROM fold%% t JOIN pontive_tree p ON t.up%% = p.id) SELECT id FROM pontive_tree) "
@@ -367,4 +367,4 @@ def test_format_doubles_a_percent_in_the_callers_names() -> None:
     assert f"{escaped.select}\n{escaped.where}" % marks == f"{plain.select}\n{plain.where}"
     # numeric leaves the names as they are.
     numeric = f.to_sql(dialect="postgres", paramstyle="numeric", columns=columns, hierarchy=hierarchy, actions=actions)
-    assert numeric.select == "(d.org% IS NULL OR NOT (d.org% = ANY($1))) AS can%"
+    assert numeric.select == "(d.org% IS NULL OR NOT (d.org% = ANY($1))) IS TRUE AS can%"

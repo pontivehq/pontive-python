@@ -1,7 +1,10 @@
 name: ci
 
 # Lint, type check and the tests on every supported Python. One job, so the
-# required status check is exactly `check`.
+# required status check is exactly `check`. Its two databases are for the
+# resource filter adapters (pontive.sqlalchemy, pontive.django: pontive-spec
+# 60 D13), which run the corpus on Postgres 16 and MySQL 8.4 as well as on
+# SQLite; their passwords are test-only.
 
 on:
   push:
@@ -15,6 +18,20 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
+        env:
+          POSTGRES_PASSWORD: rf
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+        env:
+          MYSQL_ROOT_PASSWORD: rf
+          MYSQL_DATABASE: rf
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -prf --silent" --health-interval 2s --health-timeout 5s --health-retries 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +67,32 @@ jobs:
             UV_PROJECT_ENVIRONMENT=".venv-$version" uv run --locked --python "$version" pytest -q
             echo "::endgroup::"
           done
+
+      - name: Resource filter adapters on Postgres 16 and MySQL 8.4
+        env:
+          RESOURCE_FILTERS: "1"
+          POSTGRES_URL: postgresql://postgres:rf@127.0.0.1:5432/postgres
+          MYSQL_URL: mysql://root:rf@127.0.0.1:3306/rf
+        run: |
+          # Python 3.10 resolves SQLAlchemy 2.0 and Django 5.2, Python 3.13 SQLAlchemy 2.1 and Django 6.1.
+          for version in 3.10 3.13; do
+            echo "::group::Python $version"
+            UV_PROJECT_ENVIRONMENT=".venv-$version" uv run --locked --python "$version" \
+              pytest -q tests/test_resource_filter_sqlalchemy.py tests/test_resource_filter_django.py
+            echo "::endgroup::"
+          done
+
+      - name: Resource filter adapters on the oldest SQLAlchemy and Django the extras allow
+        env:
+          RESOURCE_FILTERS: "1"
+          POSTGRES_URL: postgresql://postgres:rf@127.0.0.1:5432/postgres
+          MYSQL_URL: mysql://root:rf@127.0.0.1:3306/rf
+        run: |
+          uv venv --python 3.11 .venv-oldest
+          VIRTUAL_ENV=.venv-oldest uv pip install -e . "sqlalchemy==2.0.0" "django==4.2" greenlet==3.5.6 \
+            pytest==9.2.0 pytest-asyncio==1.5.0 "psycopg[binary]==3.3.10" pymysql==1.2.4 asyncpg==0.32.0 \
+            aiomysql==0.3.2 aiosqlite==0.22.1
+          .venv-oldest/bin/python -m pytest -q tests/test_resource_filter_sqlalchemy.py tests/test_resource_filter_django.py
 
       - name: Build
         run: |

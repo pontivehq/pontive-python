@@ -33,6 +33,7 @@ dependencies = [
 fastapi = ["fastapi>=0.118"]
 flask = ["flask>=3.0"]
 django = ["django>=4.2"]
+sqlalchemy = ["sqlalchemy>=2.0"]
 mcp = ["mcp>=1.20"]
 
 [project.urls]
@@ -51,6 +52,13 @@ dev = [
   "flask>=3.0",
   "django>=4.2",
   "django-stubs>=5.1",
+  "sqlalchemy[asyncio]>=2.0",
+  # The resource filter adapters' drivers, for the runs on Postgres and MySQL (RESOURCE_FILTERS=1).
+  "psycopg[binary]>=3.1",
+  "pymysql>=1.1",
+  "asyncpg>=0.29",
+  "aiomysql>=0.2",
+  "aiosqlite>=0.20",
   "mcp>=1.20",
   "anthropic>=2.21",
   "openai>=3.70",

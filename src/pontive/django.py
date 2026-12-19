@@ -35,6 +35,19 @@ An API that accepts Pontive access tokens::
     @require_bearer(rs, scopes=["files:read"])
     def files(request):
         return JsonResponse({"sub": request.principal.sub})
+
+A resource filter (``client.authz.filter``) as a ``Q`` and boolean
+annotations, for the queryset's database (Postgres, MySQL or SQLite)::
+
+    from pontive.django import to_django
+
+    access = to_django(
+        f,
+        model=Doc,
+        columns={"id": "id", "organization": "org_id", "ancestors": "ancestor_ids"},
+        actions={"doc:update": "can_update"},
+    )
+    docs = Doc.objects.filter(access.where).annotate(**access.select)
 """
 
 from __future__ import annotations
@@ -50,6 +63,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpRespons
 from django.urls import URLPattern, path
 from django.views.decorators.csrf import csrf_exempt
 
+from ._django_filter import DjangoFilter, to_django
 from .cookies import parse_cookies
 from .errors import ApprovalRequiredError, BearerError
 from .http import AuthRequest, AuthResponse
@@ -57,12 +71,14 @@ from .resource_server import Principal, ResourceServer
 from .server_auth import RefreshOutcome, ServerAuth, Session, is_page_navigation
 
 __all__ = [
+    "DjangoFilter",
     "PontiveMiddleware",
     "PontiveUser",
     "get_auth",
     "get_session",
     "login_required",
     "require_bearer",
+    "to_django",
     "to_response",
     "well_known_urls",
 ]

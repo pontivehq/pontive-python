@@ -17,7 +17,7 @@ pontive-go render, which the shared corpus (pontive-conformance's
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, cast
@@ -160,9 +160,9 @@ class SqlHierarchy(TypedDict):
 
 class SqlFragments(NamedTuple):
     """
-    ``select``: the action columns (``""`` without actions); ``where``: the
-    asked action's condition; ``params``: their values in the order
-    ``SELECT …, {select} FROM … WHERE {where}`` uses them.
+    ``select``: the action columns, each true or false (``""`` without
+    actions); ``where``: the asked action's condition; ``params``: their
+    values in the order ``SELECT …, {select} FROM … WHERE {where}`` uses them.
     """
 
     select: str
@@ -395,7 +395,8 @@ class ResourceFilter(ActionFilter):
         """
         The filter as SQL: ``where``, a boolean expression for the rows the
         asked action admits, and ``select``, one boolean column per entry of
-        ``actions`` (``""`` without), with ``params`` in the order a
+        ``actions`` (``""`` without), each true or false, never ``NULL``
+        (``(…) IS TRUE``), with ``params`` in the order a
         ``SELECT …, {select} FROM … WHERE {where}`` query uses them. Every
         value from the answer is a parameter; column names come only from
         these options. A condition needing a column the mapping lacks raises
@@ -563,21 +564,48 @@ def _render_sql(
     paramstyle: object,
 ) -> SqlFragments:
     o = _check_options(dialect, columns, hierarchy, actions, param_start, expand_lists, paramstyle)
+    pairs = _action_pairs(f, o.actions)
+
+    # Every filter's columns are checked before any is rendered.
+    tree_type = o.hierarchy["type"] if o.hierarchy is not None else None
+    for af, _ in pairs:
+        _check_columns(af, o.columns, tree_type)
+    _check_columns(f, o.columns, tree_type)
+
+    b = _Builder(o)
+    select = ", ".join([f"{_strict(b.expression(af))} AS {b.name(alias)}" for af, alias in pairs])
+    where = b.expression(f)
+    return SqlFragments(select, where, b.params)
+
+
+def _strict(expression: str) -> str:
+    """
+    An action column is true or false, never NULL: a NULL organization or
+    ancestors column makes a condition NULL, which a WHERE reads as false but
+    a column would return as NULL. The constants are true or false already.
+    """
+    return expression if expression in ("(1=0)", "(1=1)") else f"{expression} IS TRUE"
+
+
+def _action_pairs(f: ResourceFilter, actions: Mapping[str, object]) -> list[tuple[ActionFilter, str]]:
+    """Each of ``actions`` with its filter: an alias is a non-empty string, an action one of ``more_actions``."""
     pairs: list[tuple[ActionFilter, str]] = []
-    for name, alias in o.actions.items():
+    for name, alias in actions.items():
         if not isinstance(alias, str) or alias == "":
             raise _option(f"actions.{name}", "an action's column alias is required")
         pairs.append((f.action(name), alias))
+    return pairs
 
-    # Every filter's columns are checked before any is rendered.
-    for af, _ in pairs:
-        _check_columns(af, o)
-    _check_columns(f, o)
 
-    b = _Builder(o)
-    select = ", ".join([f"{b.expression(af)} AS {b.name(alias)}" for af, alias in pairs])
-    where = b.expression(f)
-    return SqlFragments(select, where, b.params)
+def _check_tree(given: Collection[str], hierarchy: bool) -> None:
+    """``ancestors`` or ``parent`` with a hierarchy, never both: the two ways to match subtrees."""
+    if hierarchy:
+        if "ancestors" in given:
+            raise _option("hierarchy", "columns.ancestors and hierarchy are two ways to match subtrees: give one")
+        if "parent" not in given:
+            raise ResourceFilterError("missing_column", "columns.parent", "hierarchy walks up from columns.parent")
+    elif "parent" in given:
+        raise _option("hierarchy", "columns.parent needs the hierarchy table it walks")
 
 
 def _check_options(
@@ -616,12 +644,7 @@ def _check_options(
             if not isinstance(value, str) or value == "":
                 raise _option(f"hierarchy.{key}", f"hierarchy.{key} is required")
             tree[key] = value
-        if "ancestors" in given:
-            raise _option("hierarchy", "columns.ancestors and hierarchy are two ways to match subtrees: give one")
-        if "parent" not in given:
-            raise ResourceFilterError("missing_column", "columns.parent", "hierarchy walks up from columns.parent")
-    elif "parent" in given:
-        raise _option("hierarchy", "columns.parent needs the hierarchy table it walks")
+    _check_tree(given, tree is not None)
 
     if param_start is not None:
         if dialect != "postgres":
@@ -662,12 +685,15 @@ def _check_options(
     )
 
 
-def _check_columns(f: ActionFilter, o: _Options) -> None:
-    """The columns ``f`` needs, refused before anything is rendered: a condition is never dropped."""
+def _check_columns(f: ActionFilter, columns: Collection[str], tree_type: str | None) -> None:
+    """
+    The columns ``f`` needs, refused before anything is rendered: a condition
+    is never dropped. ``tree_type`` is the hierarchy's type, ``None`` without one.
+    """
     c = f.conditions
 
     def needs(key: str, why: str) -> None:
-        if key not in o.columns:
+        if key not in columns:
             raise ResourceFilterError("missing_column", f"columns.{key}", f"{why} needs columns.{key}")
 
     if f.kind == "none":
@@ -681,18 +707,26 @@ def _check_columns(f: ActionFilter, o: _Options) -> None:
     if c.organizations:
         needs("organization", "organizations")
     if c.subtrees:
-        if o.hierarchy is not None:
+        if tree_type is not None:
             for i, e in enumerate(c.subtrees):
-                if e["type"] != o.hierarchy["type"]:
+                if e["type"] != tree_type:
                     raise ResourceFilterError(
                         "unmapped_type",
                         f"conditions.subtrees[{i}]",
-                        f"a {e['type']} subtree is not in the {o.hierarchy['type']} hierarchy",
+                        f"a {e['type']} subtree is not in the {tree_type} hierarchy",
                     )
         else:
             needs("ancestors", "subtrees")
     if c.resources or any(e.get("include_self") for e in c.subtrees):
         needs("id", "resources")
+
+
+def _resource_ids(f: ActionFilter) -> list[str]:
+    """The ids an ``id`` column matches: the resources', then the subtrees' with ``include_self``, once each."""
+    c = f.conditions
+    return list(
+        dict.fromkeys([*(_plain(e) for e in c.resources), *(_plain(e) for e in c.subtrees if e.get("include_self"))])
+    )
 
 
 class _Builder:
@@ -739,11 +773,7 @@ class _Builder:
                 if self._o.hierarchy is not None
                 else self._overlap(self.column("ancestors"), [_subtree_value(e) for e in c.subtrees])
             )
-        ids = list(
-            dict.fromkeys(
-                [*(_plain(e) for e in c.resources), *(_plain(e) for e in c.subtrees if e.get("include_self"))]
-            )
-        )
+        ids = _resource_ids(f)
         if ids:
             terms.append(self._in(self.column("id"), ids))
         return f"({' OR '.join(terms)})" if terms else "(1=0)"
@@ -772,12 +802,14 @@ class _Builder:
     def _overlap(self, col: str, values: Sequence[str]) -> str:
         if self._o.dialect == "postgres":
             if self._arrays:
-                return f"{col} && {self._placeholder(list(values))}::text[]"
+                # One array parameter, typed by the column, so a varchar[]
+                # column works as a text[] one does.
+                return f"{col} && {self._placeholder(list(values))}"
+            # Spelled out, the array is text[], so the column must be text[].
             return f"{col} && ARRAY[{self._each(values)}]::text[]"
         if self._o.dialect == "mysql":
-            # Byte for byte JavaScript's JSON.stringify, as the other SDKs send it.
-            text = json.dumps(list(values), separators=(",", ":"), ensure_ascii=False)
-            return f"JSON_OVERLAPS({col}, CAST({self._placeholder(text)} AS JSON))"
+            # A string argument is read as JSON; MariaDB refuses CAST(? AS JSON).
+            return f"JSON_OVERLAPS({col}, {self._placeholder(_json_list(values))})"
         # Names from the caller's options, values as placeholders: nothing from the answer enters the text.
         return f"EXISTS (SELECT 1 FROM json_each({col}) WHERE value IN ({self._each(values)}))"  # noqa: S608
 
@@ -789,6 +821,11 @@ class _Builder:
         seed = f"SELECT t.{id_} FROM {table} t WHERE {anchors}"  # noqa: S608
         step = f"UNION SELECT t.{id_} FROM {table} t JOIN pontive_tree p ON t.{up} = p.id"  # noqa: S608
         return f"{parent} IN (WITH RECURSIVE pontive_tree(id) AS ({seed} {step}) SELECT id FROM pontive_tree)"  # noqa: S608
+
+
+def _json_list(values: Sequence[str]) -> str:
+    """A list as a JSON array's text, byte for byte JavaScript's ``JSON.stringify``, as the other SDKs send it."""
+    return json.dumps(list(values), separators=(",", ":"), ensure_ascii=False)
 
 
 def _option(field: str, message: str) -> ResourceFilterError:

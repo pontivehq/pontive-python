@@ -12,7 +12,7 @@ and cookies.
 
 ```sh
 pip install pontive              # the core
-pip install "pontive[fastapi]"   # or [flask], [django], [mcp]
+pip install "pontive[fastapi]"   # or [flask], [django], [mcp], [sqlalchemy]
 ```
 
 Python 3.10 and later. Typed. Every call that does I/O has a sync method and an
@@ -23,7 +23,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | An API or MCP server that accepts Pontive access tokens | `ResourceServer`, and `pontive.fastapi` / `pontive.flask` / `pontive.django` / `pontive.mcp` |
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
-| Which rows of your own copy of your resources someone may see, as SQL | `client.authz.filter`, `ResourceFilter.to_sql` |
+| Which rows of your own copy of your resources someone may see, as SQL | `client.authz.filter`, `ResourceFilter.to_sql`, `pontive.sqlalchemy`, `pontive.django` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
 | A paid call: its authorization and its consume or hold in one request | `client.transactions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
@@ -377,6 +377,15 @@ helper renders each:
   (`{"table", "id", "parent", "type"}`) instead, and the helper walks it with a
   recursive query. A condition whose column you did not give raises
   `ResourceFilterError`: the helper never admits more than the answer does.
+- **Action columns are true or false.** Each of `actions` is written
+  `(…) IS TRUE`, so a row whose organization or ancestors is `NULL` gets
+  `false`, never `NULL`.
+- **In MySQL, ids are compared as stored only in a binary collation.** Give
+  the copy's id, organization and parent columns `utf8mb4_bin` (or
+  `utf8mb4_0900_bin`): MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and
+  accents, so a filter for the organization `acct-7` would also admit the rows
+  of `ACCT-7`, another organization. The helpers write no `COLLATE`, which
+  would leave the column's index unused.
 - **Suspended organizations are excluded for you.** When the answer is
   everything, it names the suspended organizations and the SQL leaves them
   out. If you keep each organization's status yourself, ask with
@@ -394,6 +403,67 @@ A filter decides what a list, a search or a retrieval shows. **Opening,
 changing, deleting, sharing or exporting a row, and any tool an agent calls on
 one, takes a live check** (`AuthorizationClient.check`), as a row may have
 changed since the filter was made.
+
+### SQLAlchemy
+
+`pontive.sqlalchemy.to_sqlalchemy` (`pip install "pontive[sqlalchemy]"`,
+SQLAlchemy 2.0 and later) gives the filter as SQLAlchemy expressions, for the
+ORM or Core, sync or async: `where` for your `.where()`, and `select`, one
+labeled boolean column per action. The columns are your model's attributes or
+a table's columns, never strings:
+
+```python
+from sqlalchemy import select
+from pontive.sqlalchemy import to_sqlalchemy
+
+access = to_sqlalchemy(
+    f,
+    columns={"id": Doc.id, "organization": Doc.org_id, "ancestors": Doc.ancestor_ids},
+    actions={"doc:update": "can_update"},
+)
+rows = session.execute(select(Doc, *access.select).where(Doc.title.contains(q), access.where)).all()
+```
+
+You name no dialect: the statement compiles for the engine that runs it,
+Postgres, MySQL or SQLite, and any other raises `CompileError`. `ancestors`
+is an `ARRAY` of text or a `JSONB` column in Postgres, a `JSON` column in
+MySQL and SQLite; declare JSON with `none_as_null=True`, so that a row with no
+list holds SQL `NULL`, not JSON `null`. In MySQL, the id, organization and
+parent columns take `String(64, collation="utf8mb4_bin")`. A copy that keeps
+only parents gives `"parent": Doc.parent_id` and
+`hierarchy={"id": Folder.id, "parent": Folder.parent_id, "type": "folder"}`.
+Every value is a parameter the statement holds, so SQLAlchemy's statement
+cache reuses the SQL of filters of one shape, never their values.
+
+### Django
+
+`pontive.django.to_django` gives the filter as a `Q` for `.filter()` and a
+dict of boolean expressions for `.annotate()`. The columns are field names,
+with `__` paths through the model's forward relations (`"account__org"`):
+
+```python
+from pontive.django import to_django
+
+access = to_django(
+    f,
+    model=Doc,
+    columns={"id": "id", "organization": "org_id", "ancestors": "ancestor_ids"},
+    actions={"doc:update": "can_update"},
+)
+docs = Doc.objects.filter(access.where).annotate(**access.select)  # each with .can_update
+```
+
+`ancestors` is a `JSONField` holding the list (Postgres, MySQL and SQLite) or,
+in Postgres, an `ArrayField` of `TextField` or `CharField`. Django's own JSON
+lookups cannot match one of several values in a list (`has_any_keys` matches
+an object's keys, and on MySQL and SQLite finds nothing), so the SQL for each
+database is written here, for the queryset's database when the query
+compiles. In MySQL, the id, organization and parent fields take
+`db_collation="utf8mb4_bin"`. A copy that keeps only parents gives
+`"parent": "parent"` and
+`hierarchy={"model": Folder, "id": "id", "parent": "parent", "type": "folder"}`,
+whose table and columns are read from `Folder._meta`. `none` is
+`Q(pk__in=[])`, which Django answers without a query, and `all` is `Q()`.
 
 ## Agent approvals
 
@@ -1128,6 +1198,9 @@ uv sync
 uv run pytest
 uv run ruff check src tests examples && uv run ruff format --check src tests examples
 uv run mypy
+# The resource filter adapters on Postgres and MySQL as well as SQLite:
+RESOURCE_FILTERS=1 POSTGRES_URL=postgresql://… MYSQL_URL=mysql://… \
+  uv run pytest tests/test_resource_filter_sqlalchemy.py tests/test_resource_filter_django.py
 ```
 
 Commits follow Conventional Commits; release-please opens the release PR.

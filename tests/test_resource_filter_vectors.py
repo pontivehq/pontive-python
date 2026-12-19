@@ -26,7 +26,7 @@ RAW = FILE.read_bytes()
 CORPUS: dict[str, Any] = json.loads(RAW)
 CASES: list[dict[str, Any]] = CORPUS["cases"]
 REFUSALS: list[dict[str, Any]] = CORPUS["refusals"]
-PIN = "f3ca8c573b1bb0eda37f2f15405450496756019d4b430a0c3744747e928647bc"
+PIN = "dcdaa0003635b07eec9c095330fe8cc1e736fe790b0d9dc605a579c72c03ba80"
 
 #: The paramstyle each dialect's corpus render is written in.
 CORPUS_STYLE = {"postgres": "numeric", "mysql": "qmark", "sqlite": "qmark"}
@@ -71,11 +71,17 @@ def explain_row(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": row["id"], "organization": row["organization"], "ancestors": row["ancestors"]}
 
 
+def json_column(ancestors: list[str] | None) -> str | None:
+    """A row's ancestors as a JSON column holds them: a NULL column is SQL NULL, not JSON null."""
+    return None if ancestors is None else json.dumps(ancestors, separators=(",", ":"), ensure_ascii=False)
+
+
 def test_the_file_is_the_shared_one() -> None:
     # Byte for byte pontive-conformance's test/testdata/resource-filter-vectors.json.
     assert hashlib.sha256(RAW).hexdigest() == PIN
     assert CORPUS["version"] == 1
-    assert len(CASES) == 17
+    assert len(CASES) == 19
+    assert len(RENDERS) == 65
     assert len(REFUSALS) == 26
     # A format render is the corpus's with %s placeholders only because the corpus has no % of its own.
     assert not any("%" in r["select"] + r["where"] for _, r in RENDERS)
@@ -135,15 +141,7 @@ def test_sqlite_admits_the_expected_rows(case: dict[str, Any]) -> None:
         )
         db.executemany(
             "INSERT INTO docs VALUES (?, ?, ?, ?)",
-            [
-                (
-                    r["id"],
-                    r["organization"],
-                    json.dumps(r["ancestors"], separators=(",", ":"), ensure_ascii=False),
-                    r["parent"],
-                )
-                for r in case["rows"]
-            ],
+            [(r["id"], r["organization"], json_column(r["ancestors"]), r["parent"]) for r in case["rows"]],
         )
         db.executemany("INSERT INTO folders VALUES (?, ?)", [(x["id"], x["parent"]) for x in case.get("folders", [])])
         # The corpus's query, as its header gives it.
@@ -155,6 +153,8 @@ def test_sqlite_admits_the_expected_rows(case: dict[str, Any]) -> None:
         db.close()
     assert sorted(r["id"] for r in rows) == case["expect"]["admitted"]
     for alias, ids in case["expect"].get("flags", {}).items():
+        # A flag is true or false, never NULL.
+        assert all(r[alias] in (0, 1) for r in rows), (alias, rows)
         assert sorted(r["id"] for r in rows if r[alias] == 1) == ids, alias
 
 
