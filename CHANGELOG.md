@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.11](https://github.com/pontivehq/pontive-python/compare/v0.21.10...v0.21.11) (2026-12-19)
+
+
+### Features
+
+* client.transactions, POST /v1/transactions/authorize (pontive-spec 56 D2, amended 2026-12-19) ([2e56be4](https://github.com/pontivehq/pontive-python/commit/2e56be483053d68614a33713ebdee67028e069f3))
+
 ## [0.21.10](https://github.com/pontivehq/pontive-python/compare/v0.21.9...v0.21.10) (2026-12-18)
 
 
