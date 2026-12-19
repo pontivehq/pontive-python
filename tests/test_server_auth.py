@@ -190,6 +190,27 @@ class TestSignIn:
         assert not hasattr(session, "refresh_token")
         assert "refresh-token-1" not in jar.header  # sealed
 
+    # Where an invitation's link lands when the app's initiate_login_uri is its login route:
+    # the issuer carries the token to the sign-in page, whose flow accepts it (pontive-spec 06 D4).
+    def test_passes_invite_token_on_to_the_issuer(self, issuer: MockIssuer) -> None:
+        login = make_auth(issuer).handle(req("/api/auth/login?invite_token=abc"))
+        assert login is not None
+        q = parse_qs(urlsplit(login.header("location") or "").query)
+        assert q["invite_token"] == ["abc"]
+
+    @pytest.mark.parametrize("path", ["/api/auth/login", "/api/auth/login?invite_token="])
+    def test_sends_no_invite_token_without_one(self, issuer: MockIssuer, path: str) -> None:
+        login = make_auth(issuer).handle(req(path))
+        assert login is not None
+        assert "invite_token" not in parse_qs(urlsplit(login.header("location") or "").query, keep_blank_values=True)
+
+    def test_login_path_carries_what_the_route_passes_on(self, issuer: MockIssuer) -> None:
+        auth = make_auth(issuer)
+        assert auth.login_path() == "/api/auth/login"
+        assert auth.login_path("/dash", organization_id="org_1", login_hint="a@b.c", invite_token="abc") == (
+            "/api/auth/login?returnTo=%2Fdash&organization_id=org_1&login_hint=a%40b.c&invite_token=abc"
+        )
+
     def test_refuses_a_mismatched_state(self, issuer: MockIssuer) -> None:
         auth = make_auth(issuer)
         jar = Jar()

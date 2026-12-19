@@ -162,6 +162,12 @@ Register `https://<your origin>/api/auth/callback` as a redirect URI and
 `https://<your origin>/` as a post-logout redirect URI on the app (`after_sign_out_path`). Sign-in
 starts at `/api/auth/login?returnTo=/somewhere`, sign-out at `/api/auth/logout`.
 
+`/api/auth/login` passes `organization_id`, `login_hint` and `invite_token` from its
+own query on to the authorization request (`auth.login_path()` takes the same three).
+It can be the app's **Sign-in URL** (`initiate_login_uri`): an invitation's link lands
+the invitee there with `invite_token`, and the sign-in page's flow accepts the
+invitation as they sign in or sign up.
+
 ### FastAPI (or any Starlette app)
 
 ```python

@@ -202,6 +202,7 @@ class Oidc:
         organization_id: str | None = None,
         login_hint: str | None = None,
         resource: str | None = None,
+        invite_token: str | None = None,
     ) -> Flow[str]:
         disc = yield from self.discover(client.issuer)
         params = {
@@ -222,6 +223,9 @@ class Oidc:
             params["login_hint"] = login_hint
         if resource:
             params["resource"] = resource
+        # The invitation the sign-in accepts: the issuer carries it to the sign-in page, whose flow accepts it.
+        if invite_token:
+            params["invite_token"] = invite_token
         return _set_query(disc.authorization_endpoint, params)
 
     def token(self, client: ClientAuth, params: Mapping[str, str]) -> Flow[TokenResponse]:

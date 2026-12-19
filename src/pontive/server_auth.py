@@ -406,10 +406,25 @@ class ServerAuth:
     # --- paths -------------------------------------------------------------------
 
     def login_path(
-        self, return_to: str | None = None, *, organization_id: str | None = None, login_hint: str | None = None
+        self,
+        return_to: str | None = None,
+        *,
+        organization_id: str | None = None,
+        login_hint: str | None = None,
+        invite_token: str | None = None,
     ) -> str:
-        """The path that starts a sign-in (server mode), landing on ``return_to`` afterwards."""
-        params = {"returnTo": return_to, "organization_id": organization_id, "login_hint": login_hint}
+        """
+        The path that starts a sign-in (server mode), landing on ``return_to`` afterwards.
+
+        ``organization_id``, ``login_hint`` and ``invite_token`` are passed on to the
+        authorization request.
+        """
+        params = {
+            "returnTo": return_to,
+            "organization_id": organization_id,
+            "login_hint": login_hint,
+            "invite_token": invite_token,
+        }
         query = urlencode({k: v for k, v in params.items() if v})
         return f"{self.base_path}/login" + (f"?{query}" if query else "")
 
@@ -579,6 +594,10 @@ class ServerAuth:
             # Pre-fills the sign-in page with the address the user is expected to sign in with.
             login_hint=query.get("login_hint") or None,
             resource=self.resource,
+            # The invitation this sign-in accepts: an invitation's link lands on the app's
+            # initiate_login_uri with it, and the issuer carries it on to the sign-in page,
+            # whose flow accepts it (pontive-spec 06 D4).
+            invite_token=query.get("invite_token") or None,
         )
         sealed = seal(tx, self._session_secret, TRANSACTION_MAX_AGE)
         cookie = serialize_cookie(self._tx_cookie, sealed, self._cookie_attrs(request, TRANSACTION_MAX_AGE))
