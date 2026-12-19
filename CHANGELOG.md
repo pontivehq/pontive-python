@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.14](https://github.com/pontivehq/pontive-python/compare/v0.21.13...v0.21.14) (2026-12-19)
+
+
+### Bug Fixes
+
+* **management:** regenerate from management-api ef116f5 and platform-management-api v1.69.9, a third-party client is a connected app ([f0eacbc](https://github.com/pontivehq/pontive-python/commit/f0eacbce884768e4d4811ffbb8663517babeda27))
+* **server_auth:** a failed hosted sign-in lands on the SDK's error page, not a /login the app doesn't have ([5eb2d01](https://github.com/pontivehq/pontive-python/commit/5eb2d01d0ecdd5f92e98b57e3271f1855ff24bb6))
+
 ## [0.21.13](https://github.com/pontivehq/pontive-python/compare/v0.21.12...v0.21.13) (2026-12-19)
 
 
