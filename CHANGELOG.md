@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.12](https://github.com/pontivehq/pontive-python/compare/v0.21.11...v0.21.12) (2026-12-19)
+
+
+### Bug Fixes
+
+* never answer an error's own text; caller-fixable calls are invalid_request ([38f8067](https://github.com/pontivehq/pontive-python/commit/38f80670192cde0bdfe39ee0050cba8ac47009cd))
+
 ## [0.21.11](https://github.com/pontivehq/pontive-python/compare/v0.21.10...v0.21.11) (2026-12-19)
 
 
