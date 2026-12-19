@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.21](https://github.com/pontivehq/pontive-python/compare/v0.21.20...v0.21.21) (2026-12-19)
+
+
+### Features
+
+* **server_auth:** embedded sign-in in server mode, as @pontive/server does it ([0c10c49](https://github.com/pontivehq/pontive-python/commit/0c10c4984fd28106712447b1d391bba65fc3cc09))
+* **server_auth:** ProviderProps.to_dict(), and the examples sign in on their own pages ([b422204](https://github.com/pontivehq/pontive-python/commit/b422204becf45dd0c09e52c7629fcdf6f1ca2477))
+
 ## [0.21.20](https://github.com/pontivehq/pontive-python/compare/v0.21.19...v0.21.20) (2026-12-19)
 
 
