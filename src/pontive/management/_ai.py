@@ -8,7 +8,7 @@ meters every call that request makes through :func:`pontive.ai.http_client`,
 in threads and asyncio tasks alike.
 
 Holds are made through the client's ``billing.entitlements.holds``, and
-settles and releases sent by the queue ``client.decisions`` sends its own
+settles and releases sent by the queue ``client.transactions`` sends its own
 with: ``client.close()`` sends what is left.
 """
 
@@ -24,11 +24,12 @@ from .._meter.clients import async_http_client, http_client
 from .._meter.context import Bound, current
 from .._meter.engine import Attempt, Attempts, CountTokens, Features, MeteredRequest, Options, Payer
 from ..resource_server import Principal
-from ._decisions import (
+from ._errors import APIError, CustomerUnresolvedError
+from ._transactions import (
     _NO_RETRIES,
-    AsyncDecisions,
-    Decisions,
+    AsyncTransactions,
     SettleErrorHandler,
+    Transactions,
     _AsyncBackground,
     _Job,
     _report_settle,
@@ -37,7 +38,6 @@ from ._decisions import (
     _until,
     late_hold_job,
 )
-from ._errors import APIError, CustomerUnresolvedError
 from ._usage import (
     Attribution,
     OnUnavailable,
@@ -183,7 +183,7 @@ class _SyncBound(_BoundBase):
 
     @property
     def _background(self) -> _SyncBackground:
-        return self._ai._decisions._background
+        return self._ai._transactions._background
 
     def hold(self, body: dict[str, Any]) -> Any:
         try:
@@ -274,7 +274,7 @@ class _AsyncBound(_BoundBase):
 
     @property
     def _background(self) -> _AsyncBackground:
-        return self._ai._decisions._background
+        return self._ai._transactions._background
 
     async def hold(self, body: dict[str, Any]) -> Any:
         try:
@@ -484,7 +484,7 @@ class Meter(_MeterBase):
             estimate_divisor,
             estimate_part_tokens,
         )
-        handler = on_settle_error or self._ai._decisions._on_settle_error
+        handler = on_settle_error or self._ai._transactions._on_settle_error
         return Binding(lambda: _SyncBound(self._ai, self._payer, options, transaction_id, handler))
 
 
@@ -525,7 +525,7 @@ class AsyncMeter(_MeterBase):
             estimate_divisor,
             estimate_part_tokens,
         )
-        handler = on_settle_error or self._ai._decisions._on_settle_error
+        handler = on_settle_error or self._ai._transactions._on_settle_error
         return Binding(lambda: _AsyncBound(self._ai, self._payer, options, transaction_id, handler))
 
 
@@ -548,12 +548,12 @@ class AI:
         core: SyncCore,
         *,
         entitlements: BillingEntitlements,
-        decisions: Decisions,
+        transactions: Transactions,
         on_unavailable: OnUnavailable,
     ) -> None:
         self._core = core
         self._entitlements = entitlements
-        self._decisions = decisions
+        self._transactions = transactions
         self._memory = on_unavailable
 
     def from_token(self, principal: Principal, *, customer_id: str | None = None) -> Meter:
@@ -587,8 +587,8 @@ class AI:
         return async_http_client(strict=strict, **kwargs)
 
     def flush(self) -> None:
-        """Sends the settles and releases left now: those of ``client.decisions`` too, which share the queue."""
-        self._decisions.flush()
+        """Sends the settles and releases left now: those of ``client.transactions`` too, which share the queue."""
+        self._transactions.flush()
 
 
 class AsyncAI:
@@ -599,12 +599,12 @@ class AsyncAI:
         core: AsyncCore,
         *,
         entitlements: AsyncBillingEntitlements,
-        decisions: AsyncDecisions,
+        transactions: AsyncTransactions,
         on_unavailable: OnUnavailable,
     ) -> None:
         self._core = core
         self._entitlements = entitlements
-        self._decisions = decisions
+        self._transactions = transactions
         self._memory = on_unavailable
 
     def from_token(self, principal: Principal, *, customer_id: str | None = None) -> AsyncMeter:
@@ -630,4 +630,4 @@ class AsyncAI:
 
     async def flush(self) -> None:
         """As :meth:`AI.flush`."""
-        await self._decisions.flush()
+        await self._transactions.flush()

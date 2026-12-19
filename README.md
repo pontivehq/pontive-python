@@ -24,7 +24,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
-| A paid call: its authorization and its consume or hold in one request | `client.decisions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
+| A paid call: its authorization and its consume or hold in one request | `client.transactions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
 | LLM calls through the `anthropic` and `openai` SDKs, held before and settled from their usage | `pontive.ai.http_client`, `client.ai.from_token(...).bind(...)` |
 | Users, organizations, apps, roles, webhooks, billing: the management API | `Pontive`, `AsyncPontive` |
@@ -522,7 +522,7 @@ from pontive.management import AsyncPontive, DecisionCall
 
 client = AsyncPontive()   # PONTIVE_SECRET_KEY, a key with the decision role
 
-decision = await client.decisions.require_and_consume(
+decision = await client.transactions.require_and_consume(
     principal,                                # what your resource server verified
     permission="invoice_pay",
     resource=ResourceRef("invoice", invoice_id),
@@ -535,7 +535,7 @@ decision = await client.decisions.require_and_consume(
 )
 # allowed here: a refusal raises
 
-async with await client.decisions.require_and_hold(
+async with await client.transactions.require_and_hold(
     principal, permission="doc_read", resource=ResourceRef("doc", doc_id),
     lines=[{"feature": "llm_output_tokens", "quantity": 4000, "estimated": True}],
     transaction_id=request_id,
@@ -608,7 +608,7 @@ async with await client.decisions.require_and_hold(
   left to expire. A feature never answered is refused with
   `EntitlementUnavailableError`.
 
-`Pontive` is the same, without `await`. `client.decisions.decide(body)` is the
+`Pontive` is the same, without `await`. `client.transactions.authorize(body)` is the
 route itself.
 
 **FastAPI.** `require_and_consume` and `require_and_hold` in `pontive.fastapi`
@@ -627,7 +627,7 @@ in their place, such as the body. `add_resource_server` answers the refusals,
 them, and records the status each route answers.
 
 ```python
-pay = require_and_consume(rs, client.decisions, permission="invoice_pay",
+pay = require_and_consume(rs, client.transactions, permission="invoice_pay",
                           resource=lambda request: ResourceRef("invoice", request.path_params["id"]),
                           feature="ai_credits", quantity=12, details=lambda request: request.json())
 
@@ -661,7 +661,7 @@ returns an error result releases its hold.
 ```python
 from pontive.mcp import ToolDecision, ToolDecisions, report_usage
 
-paid = ToolDecisions(client.decisions, {
+paid = ToolDecisions(client.transactions, {
     "pay_invoice": ToolDecision(permission="invoice_pay",
                                 resource=lambda args: ResourceRef("invoice", args["invoice_id"]),
                                 feature="ai_credits", quantity=12),
@@ -683,7 +683,7 @@ async def summarize(doc_id: str, ctx: Context, idempotency_key: str | None = Non
 `pontive.ai` meters the calls your app makes through the provider's own SDK:
 an HTTP client for `anthropic` and `openai`, shared by every request, and a
 binding per request that says who pays and who used. Holds, settles and
-releases go through `client.decisions`' queue, and the client's key needs
+releases go through `client.transactions`' queue, and the client's key needs
 what a consume needs (`sys:meter:ingest` and `sys:billing:check`).
 
 ```python

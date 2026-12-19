@@ -8,8 +8,8 @@ their OpenAPI documents. Objects are plain dicts, typed in
 
 ``client.usage`` and ``client.entitlements`` are written by hand: usage,
 checks and consumes attributed to a verified token (``from_token``), and
-usage sent in batches. So are ``client.decisions.require_and_consume`` and
-``require_and_hold``, beside the generated ``decide``: a paid call's
+usage sent in batches. So are ``client.transactions.require_and_consume`` and
+``require_and_hold``, beside the generated ``authorize``: a paid call's
 authorization and its consume, or its hold, in one request, bound to the
 :class:`DecisionCall` it pays for. :func:`tool_transaction_id` is a paid MCP
 tool call's transaction id, and :func:`session_transaction_id` its fallback
@@ -37,20 +37,6 @@ from ..errors import AuthorizationRefusedError, EntitlementRefusedError
 from ._agents import AgentDefiner, AgentLimitSource, QuantityMode, agent_filter_counts, agent_limits_reached
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
-from ._decisions import (
-    IDEMPOTENCY_KEY_ARGUMENT,
-    AsyncDecisionHold,
-    AsyncDecisions,
-    DecisionCall,
-    DecisionHold,
-    DecisionHoldLine,
-    Decisions,
-    SettleErrorHandler,
-    SettleLine,
-    decision_response,
-    session_transaction_id,
-    tool_transaction_id,
-)
 from ._errors import (
     ActorLimitConflictError,
     ActorLimitFromPlanError,
@@ -84,6 +70,20 @@ from ._errors import (
     UnprocessableEntityError,
     UsageDeliveryError,
 )
+from ._transactions import (
+    IDEMPOTENCY_KEY_ARGUMENT,
+    AsyncDecisionHold,
+    AsyncTransactions,
+    DecisionCall,
+    DecisionHold,
+    DecisionHoldLine,
+    SettleErrorHandler,
+    SettleLine,
+    Transactions,
+    decision_response,
+    session_transaction_id,
+    tool_transaction_id,
+)
 from ._usage import (
     AsyncEntitlements,
     AsyncTokenEntitlements,
@@ -114,13 +114,13 @@ __all__ = [
     "AgentDefiner",
     "AgentLimitSource",
     "AsyncDecisionHold",
-    "AsyncDecisions",
     "AsyncEntitlements",
     "AsyncPage",
     "AsyncPager",
     "AsyncPontive",
     "AsyncTokenEntitlements",
     "AsyncTokenUsage",
+    "AsyncTransactions",
     "AsyncUsage",
     "Attribution",
     "AuthenticationError",
@@ -133,7 +133,6 @@ __all__ = [
     "DecisionCall",
     "DecisionHold",
     "DecisionHoldLine",
-    "Decisions",
     "EffectiveAtBeforeRatesError",
     "EntitlementDenialReason",
     "EntitlementRefusedError",
@@ -159,6 +158,7 @@ __all__ = [
     "TenancyModeB2BError",
     "TokenEntitlements",
     "TokenUsage",
+    "Transactions",
     "UnprocessableEntityError",
     "Usage",
     "UsageDeliveryError",

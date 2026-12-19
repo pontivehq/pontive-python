@@ -31,7 +31,7 @@ caller do it, and is it paid for::
     from pontive.mcp import ToolDecision, ToolDecisions, report_usage
 
     client = AsyncPontive()  # a key with the decision role
-    paid = ToolDecisions(client.decisions, {
+    paid = ToolDecisions(client.transactions, {
         "pay_invoice": ToolDecision(
             permission="invoice_pay",
             resource=lambda args: ResourceRef("invoice", args["invoice_id"]),
@@ -111,7 +111,7 @@ from .errors import (
 from .management import (
     IDEMPOTENCY_KEY_ARGUMENT,
     AsyncDecisionHold,
-    AsyncDecisions,
+    AsyncTransactions,
     AuthorizationUnavailableError,
     DecisionCall,
     DecisionHoldLine,
@@ -535,10 +535,10 @@ class ToolDecisions:
     functions get the arguments the tool is called with.
     """
 
-    def __init__(self, decisions: AsyncDecisions, tools: Mapping[str, ToolDecision]) -> None:
-        if not isinstance(decisions, AsyncDecisions):
-            raise TypeError("pontive: ToolDecisions takes an AsyncPontive's decisions (client.decisions)")
-        self.decisions = decisions
+    def __init__(self, transactions: AsyncTransactions, tools: Mapping[str, ToolDecision]) -> None:
+        if not isinstance(transactions, AsyncTransactions):
+            raise TypeError("pontive: ToolDecisions takes an AsyncPontive's transactions (client.transactions)")
+        self.transactions = transactions
         self.tools = dict(tools)
 
     def __call__(self, fn: F) -> F:
@@ -623,14 +623,14 @@ class ToolDecisions:
         while True:
             try:
                 if entry.lines is not None:
-                    return await self.decisions.require_and_hold(
+                    return await self.transactions.require_and_hold(
                         principal,
                         lines=_arg(entry.lines, arguments),
                         hold_ttl=entry.hold_ttl,
                         estimate_margin=entry.estimate_margin,
                         **options,
                     )
-                await self.decisions.require_and_consume(
+                await self.transactions.require_and_consume(
                     principal, feature=entry.feature or "", quantity=_arg(entry.quantity, arguments), **options
                 )
                 return None

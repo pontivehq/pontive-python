@@ -38,7 +38,7 @@ from pontive.management import (
     IdempotencyKeyReusedError,
     Pontive,
     SettleDeliveryError,
-    _decisions,
+    _transactions,
     decision_response,
     tool_transaction_id,
 )
@@ -199,7 +199,7 @@ def check_error(vector: dict[str, Any], err: Exception) -> None:
 
 def check_after(vector: dict[str, Any], client: Pontive | AsyncPontive, script: Script) -> None:
     script.check()
-    memory = client.decisions._on_unavailable
+    memory = client.transactions._on_unavailable
     for entry in vector.get("remembers") or []:
         for feature, value in entry["on_unavailable"].items():
             assert memory.get(payer_key(entry["payer"]), feature) == value
@@ -229,22 +229,22 @@ def check_outcome(
 def seed(vector: dict[str, Any], client: Pontive | AsyncPontive) -> None:
     for entry in vector.get("remembered") or []:
         for feature, value in entry["on_unavailable"].items():
-            client.decisions._on_unavailable.put(payer_key(entry["payer"]), feature, value)
+            client.transactions._on_unavailable.put(payer_key(entry["payer"]), feature, value)
 
 
 @pytest.fixture(autouse=True)
 def _isolated() -> Any:
-    _decisions._live.clear()
+    _transactions._live.clear()
     yield
-    _decisions._live.clear()
+    _transactions._live.clear()
 
 
 def test_the_file_is_the_shared_one() -> None:
-    # Byte for byte pontive-go's decisions/testdata/decision-vectors.json at pontivehq/pontive-go 2614e53.
+    # Byte for byte pontive-go's transactions/testdata/decision-vectors.json at pontivehq/pontive-go 1666323.
     import hashlib
 
     assert hashlib.sha256(FILE.read_bytes()).hexdigest() == (
-        "78d048922891924d50c4e94a5ff0bd6a0c118b8bcc87c6d231195367a2700598"
+        "959d13d89accf1051beb652156c54ea1b662c1b648293eb7dec4deb1833b9075"
     )
     assert set(SHARED["kinds"]) == set(KINDS)
     assert {v["call"] for v in VECTORS} == {"require_and_consume", "require_and_hold", "mcp_tool_call"}
@@ -268,9 +268,9 @@ def test_vector(issuer: MockIssuer, vector: dict[str, Any]) -> None:
     handle = None
     try:
         if vector["call"] in ("require_and_consume", "mcp_tool_call"):
-            returned: Any = client.decisions.require_and_consume(principal, **arguments(vector))
+            returned: Any = client.transactions.require_and_consume(principal, **arguments(vector))
         else:
-            handle = client.decisions.require_and_hold(principal, **arguments(vector))
+            handle = client.transactions.require_and_hold(principal, **arguments(vector))
             returned = handle.decision
     except Exception as err:  # the vector says what is raised
         raised = err
@@ -307,9 +307,9 @@ async def test_vector_async(issuer: MockIssuer, vector: dict[str, Any]) -> None:
     handle = None
     try:
         if vector["call"] in ("require_and_consume", "mcp_tool_call"):
-            returned: Any = await client.decisions.require_and_consume(principal, **arguments(vector))
+            returned: Any = await client.transactions.require_and_consume(principal, **arguments(vector))
         else:
-            handle = await client.decisions.require_and_hold(principal, **arguments(vector))
+            handle = await client.transactions.require_and_hold(principal, **arguments(vector))
             returned = handle.decision
     except Exception as err:  # the vector says what is raised
         raised = err

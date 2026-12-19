@@ -38,7 +38,7 @@ A paid route, decided before it runs (pontive-spec 56 §6.1)::
     client = AsyncPontive()  # a key with the decision role
 
     @app.post("/invoices/{id}/pay", dependencies=[Depends(require_and_consume(
-        rs, client.decisions,
+        rs, client.transactions,
         permission="invoice_pay",
         resource=lambda request: ResourceRef("invoice", request.path_params["id"]),
         feature="ai_credits", quantity=12,
@@ -46,7 +46,7 @@ A paid route, decided before it runs (pontive-spec 56 §6.1)::
     async def pay(id: str): ...
 
     @app.post("/summaries")
-    async def summarize(request: Request, hold=Depends(require_and_hold(rs, client.decisions, ...))):
+    async def summarize(request: Request, hold=Depends(require_and_hold(rs, client.transactions, ...))):
         answer = await model(...)
         request.state.usage = [{"feature": "llm_output_tokens", "quantity": answer.output_tokens}]
 
@@ -82,7 +82,7 @@ from .errors import ApprovalRequiredError, AuthorizationRefusedError, BearerErro
 from .http import AuthRequest, AuthResponse
 from .management import (
     AsyncDecisionHold,
-    AsyncDecisions,
+    AsyncTransactions,
     AuthorizationUnavailableError,
     DecisionCall,
     DecisionHoldLine,
@@ -354,9 +354,9 @@ def route_call(request: Request, arguments: Any = None) -> DecisionCall:
     :func:`route_arguments`, None included; pass your own to bind a replay to
     more of the call, such as its body. :func:`require_and_consume` and
     :func:`require_and_hold` send it, and so may a route that calls
-    ``client.decisions`` itself::
+    ``client.transactions`` itself::
 
-        await client.decisions.require_and_consume(principal, ..., call=route_call(request))
+        await client.transactions.require_and_consume(principal, ..., call=route_call(request))
     """
     template, _ = _route_template(request)
     return DecisionCall(
@@ -417,7 +417,7 @@ def _refused(err: Exception) -> Exception:
 
 def require_and_consume(
     rs: ResourceServer,
-    decisions: AsyncDecisions,
+    transactions: AsyncTransactions,
     *,
     permission: str,
     resource: ResourceRef | Mapping[str, str] | Callable[[Request], ResourceRef | Mapping[str, str]],
@@ -436,7 +436,7 @@ def require_and_consume(
     A dependency that holds a route to one paid decision, as
     :func:`require_bearer` holds it to a permission: it verifies the token
     (or takes ``request.state.principal``), and consumes ``quantity`` of
-    ``feature`` with :meth:`~pontive.management.AsyncDecisions.require_and_consume`
+    ``feature`` with :meth:`~pontive.management.AsyncTransactions.require_and_consume`
     before the route runs. It returns the decision, also on ``request.state.decision``.
 
     Any option but ``permission`` and ``feature`` may be a function of the
@@ -466,7 +466,7 @@ def require_and_consume(
             call_arguments=call_arguments,
         )
         try:
-            decision = await decisions.require_and_consume(
+            decision = await transactions.require_and_consume(
                 principal, feature=feature, quantity=_arg(quantity, request), **options
             )
         except Exception as err:
@@ -479,7 +479,7 @@ def require_and_consume(
 
 def require_and_hold(
     rs: ResourceServer,
-    decisions: AsyncDecisions,
+    transactions: AsyncTransactions,
     *,
     permission: str,
     resource: ResourceRef | Mapping[str, str] | Callable[[Request], ResourceRef | Mapping[str, str]],
@@ -532,7 +532,7 @@ def require_and_hold(
             call_arguments=call_arguments,
         )
         try:
-            hold = await decisions.require_and_hold(
+            hold = await transactions.require_and_hold(
                 principal,
                 lines=_arg(lines, request),
                 hold_ttl=hold_ttl,
@@ -625,7 +625,7 @@ async def _decision_error_handler(request: Request, exc: Exception) -> Response:
     return to_response(answered)
 
 
-#: A route's own call to ``client.decisions`` raises these; the handlers answer them as the dependencies do.
+#: A route's own call to ``client.transactions`` raises these; the handlers answer them as the dependencies do.
 _DECISION_ERRORS: tuple[type[Exception], ...] = (
     DecisionHTTPException,
     AuthorizationRefusedError,
@@ -645,7 +645,7 @@ def add_resource_server(app: FastAPI, rs: ResourceServer) -> None:
     preflight) and, when on, the authorization server metadata proxy; and
     answers a refused bearer token with the RFC 6750 body, and a paid call's
     refusal as pontive-spec 56 §6.1 says, raised by :func:`require_and_consume`,
-    :func:`require_and_hold` or a route's own call to ``client.decisions``.
+    :func:`require_and_hold` or a route's own call to ``client.transactions``.
     It also records the status each route answers, which tells
     :func:`require_and_hold` whether a call that reported no usage failed.
     Call it before the app starts.

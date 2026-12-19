@@ -1,5 +1,5 @@
 """
-Decisions for a paid call: ``client.decisions.require_and_consume`` and
+A paid call's transaction: ``client.transactions.require_and_consume`` and
 ``require_and_hold``, sync and async (pontive-spec 56 §5, §6.1; 33, *SDK*).
 """
 
@@ -38,22 +38,22 @@ from pontive.management import (
     DecisionCall,
     DecisionHold,
     DecisionHoldLine,
-    Decisions,
     EntitlementUnavailableError,
     IdempotencyKeyExhaustedError,
     IdempotencyKeyReusedError,
     Pontive,
     RateLimitError,
     SettleDeliveryError,
+    Transactions,
     UnprocessableEntityError,
     UsageDeliveryError,
-    _decisions,
+    _transactions,
     _usage,
     decision_response,
     session_transaction_id,
     tool_transaction_id,
 )
-from pontive.management._generated.namespaces import Decisions as GeneratedDecisions
+from pontive.management._generated.namespaces import Transactions as GeneratedTransactions
 
 KEY = "pontive_sk_sandbox_us_abcdefghijklmnopqrstuvwxyz012345"
 API = "https://api.test.example"
@@ -232,7 +232,7 @@ class FakeAuthz:
         url = str(request.url).split("?")[0]
         path = request.url.path
         body = json.loads(request.content) if request.content else {}
-        if url == f"{AUTHZ}/v1/decisions":
+        if url == f"{AUTHZ}/v1/transactions/authorize":
             return self.decision(body, len(self.to(path)))
         if url == f"{AUTHZ}/v1/entitlements/consume":
             return self.consume(body, len(self.to(path)))
@@ -298,12 +298,12 @@ class FakeAuthz:
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Background work other tests left is no business of this one; and a retry waits a moment, not seconds.
-    monkeypatch.setattr(_decisions, "MAX_BACKGROUND_WAIT", 0.01)
+    monkeypatch.setattr(_transactions, "MAX_BACKGROUND_WAIT", 0.01)
     monkeypatch.setattr(_usage, "FLUSH_INTERVAL", 60.0)
-    _decisions._live.clear()
+    _transactions._live.clear()
     _usage._live.clear()
     yield
-    _decisions._live.clear()
+    _transactions._live.clear()
     _usage._live.clear()
 
 
@@ -322,7 +322,7 @@ def pay(client: Pontive, who: Principal | None = None, **kw: Any) -> Any:
         "call": CALL,
     }
     options.update(kw)
-    return client.decisions.require_and_consume(who or principal(), **options)
+    return client.transactions.require_and_consume(who or principal(), **options)
 
 
 def hold(client: Pontive, who: Principal | None = None, **kw: Any) -> DecisionHold:
@@ -334,17 +334,19 @@ def hold(client: Pontive, who: Principal | None = None, **kw: Any) -> DecisionHo
         "call": CALL,
     }
     options.update(kw)
-    return client.decisions.require_and_hold(who or principal(), **options)
+    return client.transactions.require_and_hold(who or principal(), **options)
 
 
 # --- the namespace ------------------------------------------------------------------
 
 
-def test_decisions_extends_the_generated_namespace(api: FakeAuthz) -> None:
+def test_transactions_extends_the_generated_namespace(api: FakeAuthz) -> None:
     client = api.sync_client()
-    assert isinstance(client.decisions, Decisions)
-    assert isinstance(client.decisions, GeneratedDecisions)
-    answer = client.decisions.decide({"token": TOKEN, "permission": "p", "transaction_id": "t"})
+    assert isinstance(client.transactions, Transactions)
+    assert isinstance(client.transactions, GeneratedTransactions)
+    answer = client.transactions.authorize(
+        {"token": TOKEN, "permission": "p", "transaction_id": "t", "call_digest": "sha256:" + "0" * 64}
+    )
     assert answer["object"] == "decision"
 
 
@@ -362,7 +364,7 @@ def test_require_and_consume_asks_once_and_returns_the_decision(api: FakeAuthz) 
         ),
     )
     assert decision["allowed"] is True
-    (body,) = api.bodies("/v1/decisions")
+    (body,) = api.bodies("/v1/transactions/authorize")
     assert body == {
         "token": TOKEN,
         "permission": "invoice_pay",
@@ -382,13 +384,13 @@ def test_require_and_consume_asks_once_and_returns_the_decision(api: FakeAuthz) 
     }
     # Attribution is the token's, never the body's; one request, and nothing else is asked.
     assert not {"actor", "on_behalf_of", "via", "third_party_client_id"} & set(body)
-    assert [r.url.path for r in api.calls] == ["/v1/decisions"]
+    assert [r.url.path for r in api.calls] == ["/v1/transactions/authorize"]
 
 
 def test_the_customer_named_and_explain_are_sent(api: FakeAuthz) -> None:
     client = api.sync_client()
     pay(client, customer_id="cus_globex", explain=True, resource={"type": "sys_api", "id": "api_1"})
-    (body,) = api.bodies("/v1/decisions")
+    (body,) = api.bodies("/v1/transactions/authorize")
     assert body["customer_id"] == "cus_globex"
     assert body["explain"] is True
     assert body["resource"] == {"type": "sys_api", "id": "api_1"}
@@ -411,7 +413,7 @@ def test_the_decision_names_its_call_and_the_api_the_token_was_verified_for(api:
     pay(client, call={"name": "POST /v1/invoices/{id}/pay", "arguments": None})
     # A principal verified for no API, as one made by hand: no audience is sent.
     hold(client, who=principal(audience=None), call=DecisionCall("summarize", {"doc": "d1"}), transaction_id="t2")
-    first, second = api.bodies("/v1/decisions")
+    first, second = api.bodies("/v1/transactions/authorize")
     assert (first["call_digest"], first["audience"]) == (call_digest("POST /v1/invoices/{id}/pay", {}), AUDIENCE)
     assert second["call_digest"] == DecisionCall("summarize", {"doc": "d1"}).digest()
     assert "audience" not in second
@@ -466,7 +468,7 @@ def test_a_transaction_id_billing_will_not_replay_is_422(
     # Never retried, and nothing else is asked or released: nothing was consumed or held.
     with pytest.raises(kind):
         hold(client, transaction_id="t2")
-    assert [r.url.path for r in api.calls] == ["/v1/decisions", "/v1/decisions"]
+    assert [r.url.path for r in api.calls] == ["/v1/transactions/authorize", "/v1/transactions/authorize"]
 
 
 def test_a_paid_tool_calls_transaction_id() -> None:
@@ -544,7 +546,7 @@ def test_a_transaction_id_is_never_made_up(api: FakeAuthz) -> None:
     with pytest.raises(TransactionIdRequiredError, match="transaction_id"):
         pay(client, transaction_id="")
     with pytest.raises(TypeError, match="Principal"):
-        client.decisions.require_and_consume(
+        client.transactions.require_and_consume(
             TOKEN,  # type: ignore[arg-type]
             permission="p",
             resource=INVOICE,
@@ -608,7 +610,7 @@ def test_consume_busy_is_retried_after_its_retry_after_up_to_the_deadline(api: F
     api.decision = lambda body, n: error(429, "consume_busy", retry_after="2") if n < 3 else reply(200, consumed())
     client = api.sync_client()
     assert pay(client)["allowed"] is True
-    attempts = api.to("/v1/decisions")
+    attempts = api.to("/v1/transactions/authorize")
     assert len(attempts) == 3
     assert len({a.content for a in attempts}) == 1  # the same transaction_id each time
     assert api.sleeps == [2.0, 2.0]
@@ -627,7 +629,7 @@ def test_hold_limit_reached_is_not_retried(api: FakeAuthz) -> None:
     client = api.sync_client()
     with pytest.raises(RateLimitError):
         hold(client)
-    assert len(api.to("/v1/decisions")) == 1
+    assert len(api.to("/v1/transactions/authorize")) == 1
 
 
 def test_customer_unresolved_and_authorization_unavailable(api: FakeAuthz) -> None:
@@ -747,7 +749,7 @@ def test_require_and_hold_returns_a_handle_that_settles_off_the_path(api: FakeAu
     api.decision = lambda body, n: reply(200, held())
     client = api.sync_client()
     handle = hold(client, hold_ttl=120, estimate_margin="0.5")
-    (body,) = api.bodies("/v1/decisions")
+    (body,) = api.bodies("/v1/transactions/authorize")
     assert body["mode"] == "hold"
     assert body["lines"] == [{"feature": "llm_output_tokens", "quantity": "1000", "event_type": "llm_call"}]
     assert (body["hold_ttl"], body["estimate_margin"]) == (120, "0.5")
@@ -766,7 +768,7 @@ def test_require_and_hold_returns_a_handle_that_settles_off_the_path(api: FakeAu
 def test_a_one_line_hold_and_its_release(api: FakeAuthz) -> None:
     api.decision = lambda body, n: reply(200, held())
     client = api.sync_client()
-    handle = client.decisions.require_and_hold(
+    handle = client.transactions.require_and_hold(
         principal(),
         permission="invoice_pay",
         resource=INVOICE,
@@ -775,7 +777,7 @@ def test_a_one_line_hold_and_its_release(api: FakeAuthz) -> None:
         transaction_id="t1",
         call=CALL,
     )
-    (body,) = api.bodies("/v1/decisions")
+    (body,) = api.bodies("/v1/transactions/authorize")
     assert (body["feature"], body["quantity"], "lines" in body) == ("llm_output_tokens", "1000", False)
     handle.release()
     client.close()
@@ -924,7 +926,7 @@ def test_a_hold_billing_did_not_answer_records_each_settled_line_once_it_does(ap
     ]
     assert api.settle_errors == []
     # Each record-only answer's on_unavailable is learned for its line's feature.
-    assert client.decisions._on_unavailable.get("organization:org_acme", "llm_input_tokens") == "allow"
+    assert client.transactions._on_unavailable.get("organization:org_acme", "llm_input_tokens") == "allow"
 
 
 def test_a_late_hold_numbers_lines_as_billing_settles_them(api: FakeAuthz) -> None:
@@ -1046,14 +1048,14 @@ def test_a_hold_with_a_feature_denied_is_refused_while_billing_is_down(api: Fake
 async def test_async_require_and_consume(api: FakeAuthz) -> None:
     api.decision = lambda body, n: error(429, "consume_busy", retry_after="1") if n == 1 else reply(200, consumed())
     client = api.async_client()
-    decision = await client.decisions.require_and_consume(
+    decision = await client.transactions.require_and_consume(
         principal(), permission="invoice_pay", resource=INVOICE, feature="ai_credits", transaction_id="t1", call=CALL
     )
     assert decision["allowed"] is True
     assert api.sleeps == [1.0]
     api.decision = lambda body, n: reply(200, refused("entitlement", "allowance_exhausted"))
     with pytest.raises(EntitlementRefusedError):
-        await client.decisions.require_and_consume(
+        await client.transactions.require_and_consume(
             principal(),
             permission="invoice_pay",
             resource=INVOICE,
@@ -1062,7 +1064,7 @@ async def test_async_require_and_consume(api: FakeAuthz) -> None:
             call=CALL,
         )
     with pytest.raises(BearerError):
-        await client.decisions.require_and_consume(
+        await client.transactions.require_and_consume(
             principal(),
             permission="invoice_pay",
             resource=INVOICE,
@@ -1078,18 +1080,18 @@ async def test_async_require_and_hold_settles_and_releases_in_tasks(api: FakeAut
     api.decision = lambda body, n: reply(200, held())
     client = api.async_client()
     lines: Any = [{"feature": "llm_output_tokens", "quantity": 1000}]
-    handle = await client.decisions.require_and_hold(
+    handle = await client.transactions.require_and_hold(
         principal(), permission="invoice_pay", resource=INVOICE, lines=lines, transaction_id="t1", call=CALL
     )
     assert isinstance(handle, AsyncDecisionHold)
     await handle.settle([{"feature": "llm_output_tokens", "quantity": 7}])
-    async with await client.decisions.require_and_hold(
+    async with await client.transactions.require_and_hold(
         principal(), permission="invoice_pay", resource=INVOICE, lines=lines, transaction_id="t2", call=CALL
     ) as second:
         await asyncio.sleep(0)
     assert not second.closed  # a block left without a settle leaves the hold to expire
     with pytest.raises(ValueError, match="boom"):
-        async with await client.decisions.require_and_hold(
+        async with await client.transactions.require_and_hold(
             principal(), permission="invoice_pay", resource=INVOICE, lines=lines, transaction_id="t3", call=CALL
         ):
             raise ValueError("boom")
@@ -1102,7 +1104,7 @@ async def test_async_settle_retried_then_given_up(api: FakeAuthz) -> None:
     api.decision = lambda body, n: reply(200, held())
     api.settle = lambda h, body, n: error(502, "bad_gateway")
     client = api.async_client()
-    handle = await client.decisions.require_and_hold(
+    handle = await client.transactions.require_and_hold(
         principal(),
         permission="invoice_pay",
         resource=INVOICE,
@@ -1122,7 +1124,7 @@ async def test_async_refusal_by_authorization_releases_by_transaction(api: FakeA
     api.decision = lambda body, n: reply(200, refused("authorization", "outside_organization"))
     client = api.async_client()
     with pytest.raises(AuthorizationRefusedError) as err:
-        await client.decisions.require_and_hold(
+        await client.transactions.require_and_hold(
             principal(),
             permission="invoice_pay",
             resource=INVOICE,
@@ -1139,11 +1141,11 @@ async def test_async_refusal_by_authorization_releases_by_transaction(api: FakeA
 
 async def test_async_on_unavailable(api: FakeAuthz) -> None:
     client = api.async_client()
-    await client.decisions.require_and_consume(
+    await client.transactions.require_and_consume(
         principal(), permission="p", resource=INVOICE, feature="ai_credits", transaction_id="t1", call=CALL
     )
     api.decision = lambda body, n: error(503, "entitlement_unavailable", AUTHZ_ALLOWED)
-    decision = await client.decisions.require_and_consume(
+    decision = await client.transactions.require_and_consume(
         principal(),
         permission="p",
         resource=INVOICE,
@@ -1168,13 +1170,13 @@ async def test_async_a_late_hold_records_each_line(api: FakeAuthz) -> None:
         200, held(on_unavailable={"llm_input_tokens": "allow", "llm_output_tokens": "allow"})
     )
     await (
-        await client.decisions.require_and_hold(
+        await client.transactions.require_and_hold(
             principal(), permission="p", resource=INVOICE, lines=lines, transaction_id="t1", call=CALL
         )
     ).release()
     api.decision = lambda body, n: error(503, "entitlement_unavailable", AUTHZ_ALLOWED)
     api.consume = lambda body, n: error(503, "unavailable") if n == 2 else reply(200, consumed()["entitlement"])
-    handle = await client.decisions.require_and_hold(
+    handle = await client.transactions.require_and_hold(
         principal(), permission="p", resource=INVOICE, lines=lines, transaction_id="t2", call=CALL
     )
     assert handle.hold_id is None
@@ -1208,7 +1210,7 @@ def test_async_settles_left_when_the_loop_ends_are_sent_at_exit(api: FakeAuthz) 
     client = api.async_client()
 
     async def run() -> None:
-        handle = await client.decisions.require_and_hold(
+        handle = await client.transactions.require_and_hold(
             principal(),
             permission="p",
             resource=INVOICE,
@@ -1220,7 +1222,7 @@ def test_async_settles_left_when_the_loop_ends_are_sent_at_exit(api: FakeAuthz) 
         await asyncio.sleep(0)
 
     asyncio.run(run())
-    _decisions._send_at_exit()
+    _transactions._send_at_exit()
     assert api.settle_errors == []
     assert len(api.to("/v1/entitlements/holds/hold_1/settle")) == 2
 
@@ -1234,6 +1236,6 @@ def test_a_third_party_clients_token_is_decided_by_its_token(api: FakeAuthz) -> 
         third_party_client=ThirdPartyClient("app_mcpclient", "cimd"),
     )
     pay(client, who=user)
-    (body,) = api.bodies("/v1/decisions")
+    (body,) = api.bodies("/v1/transactions/authorize")
     assert body["token"] == TOKEN
     assert "third_party_client_id" not in body

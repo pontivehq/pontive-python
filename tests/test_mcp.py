@@ -220,7 +220,7 @@ def paid_tools(api: Any) -> ToolDecisions:
     from pontive import ResourceRef
 
     return ToolDecisions(
-        api.async_client().decisions,
+        api.async_client().transactions,
         {
             "pay_invoice": ToolDecision(
                 permission="invoice_pay",
@@ -271,7 +271,7 @@ class PaidCall:
 
 class TestToolDecisions:
     async def test_a_consume_is_decided_before_the_tool_runs(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         api = FakeAuthz()
         ran: list[str] = []
@@ -282,7 +282,7 @@ class TestToolDecisions:
             return "paid"
 
         assert await PaidCall(issuer)(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
-        (body,) = api.bodies("/v1/decisions")
+        (body,) = api.bodies("/v1/transactions/authorize")
         assert (body["mode"], body["transaction_id"], body["feature"], body["quantity"]) == (
             "consume",
             f"{S81}:17",
@@ -294,7 +294,7 @@ class TestToolDecisions:
         assert ran == ["inv_42"]
 
     async def test_a_refusal_is_the_tools_error_and_the_tool_never_runs(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz, error, refused, reply
+        from tests.test_transactions import FakeAuthz, error, refused, reply
 
         api = FakeAuthz()
         ran: list[str] = []
@@ -321,7 +321,7 @@ class TestToolDecisions:
         assert ran == []
 
     async def test_an_approval_is_elicited_then_decided_again(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz, consumed, refused, reply
+        from tests.test_transactions import FakeAuthz, consumed, refused, reply
 
         api = FakeAuthz()
         api.decision = lambda body, n: reply(200, refused("approval", "approval_required") if n == 1 else consumed())
@@ -333,7 +333,7 @@ class TestToolDecisions:
         session = Session(url_mode=True)
         assert await PaidCall(issuer, session)(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
         assert [e["elicitation_id"] for e in session.elicited] == ["apr_1"]
-        first, second = api.bodies("/v1/decisions")
+        first, second = api.bodies("/v1/transactions/authorize")
         assert first == second
 
         api.decision = lambda body, n: reply(200, refused("approval", "approval_required"))
@@ -341,7 +341,7 @@ class TestToolDecisions:
             await PaidCall(issuer)(pay_invoice, invoice_id="inv_42", amount=12)
 
     async def test_a_held_tool_settles_what_it_reports_and_releases_on_an_error(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz, held, reply
+        from tests.test_transactions import FakeAuthz, held, reply
 
         api = FakeAuthz()
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
@@ -358,8 +358,8 @@ class TestToolDecisions:
         assert await call(summarize, fail=False) == "summary"
         with pytest.raises(RuntimeError):
             await call(summarize, fail=True)
-        await tools.decisions.flush()
-        body = api.bodies("/v1/decisions")[0]
+        await tools.transactions.flush()
+        body = api.bodies("/v1/transactions/authorize")[0]
         assert (body["mode"], body["lines"][0]["estimated"]) == ("hold", True)
         assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [
             {"lines": [{"feature": "llm_output_tokens", "quantity": "412"}]}
@@ -370,7 +370,7 @@ class TestToolDecisions:
     async def test_a_held_tool_that_reports_nothing_is_settled_at_its_held_lines(
         self, issuer: MockIssuer, caplog: pytest.LogCaptureFixture
     ) -> None:
-        from tests.test_decisions import FakeAuthz, held, reply
+        from tests.test_transactions import FakeAuthz, held, reply
 
         api = FakeAuthz()
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
@@ -388,7 +388,7 @@ class TestToolDecisions:
         with caplog.at_level("WARNING", logger="pontive"):
             assert await call(summarize) == "summary"
             assert await call(summarize_sync) == "summary"
-        await tools.decisions.flush()
+        await tools.transactions.flush()
         # Charged when the tool returns, as pontkit and pontive-go do, not left to expire at its held
         # amounts while they block the balance.
         held_lines = {"lines": [{"feature": "llm_output_tokens", "quantity": "4000"}]}
@@ -402,7 +402,7 @@ class TestToolDecisions:
         ] * 2
 
     async def test_a_held_tool_that_raises_or_returns_an_error_is_released(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz, held, reply
+        from tests.test_transactions import FakeAuthz, held, reply
 
         api = FakeAuthz()
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
@@ -427,14 +427,14 @@ class TestToolDecisions:
         with pytest.raises(RuntimeError):
             await call(summarize_sync, fail=True)
         assert await call(summarize_sync, fail=False) is failed_v1
-        await tools.decisions.flush()
+        await tools.transactions.flush()
         # What was reported is not settled: the call failed, and its hold is released.
         for hold in ("hold_1", "hold_2", "hold_3"):
             assert len(api.to(f"/v1/entitlements/holds/{hold}/release")) == 1
             assert api.to(f"/v1/entitlements/holds/{hold}/settle") == []
 
     async def test_a_sync_held_tool_settles_what_it_reports(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz, held, reply
+        from tests.test_transactions import FakeAuthz, held, reply
 
         api = FakeAuthz()
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
@@ -446,13 +446,13 @@ class TestToolDecisions:
             return "summary"
 
         assert await PaidCall(issuer)(summarize) == "summary"
-        await tools.decisions.flush()
+        await tools.transactions.flush()
         assert api.bodies("/v1/entitlements/holds/hold_1/settle") == [
             {"lines": [{"feature": "llm_output_tokens", "quantity": "412"}]}
         ]
 
     async def test_without_a_session_id_a_transaction_id_is_mapped(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         api = FakeAuthz()
         tools = paid_tools(api)
@@ -470,7 +470,7 @@ class TestToolDecisions:
         assert api.calls == []
 
         mapped = ToolDecisions(
-            tools.decisions,
+            tools.transactions,
             {
                 "pay": ToolDecision(
                     permission="invoice_pay",
@@ -486,11 +486,11 @@ class TestToolDecisions:
             return "paid"
 
         await PaidCall(issuer, session_id=None)(pay_with_key, key="k1")
-        assert api.bodies("/v1/decisions")[0]["transaction_id"] == "pay:k1"
+        assert api.bodies("/v1/transactions/authorize")[0]["transaction_id"] == "pay:k1"
 
     async def test_the_call_is_the_tool_and_its_arguments_as_sent(self, issuer: MockIssuer) -> None:
         from pontive import call_digest, details_digest
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         api = FakeAuthz()
 
@@ -505,7 +505,7 @@ class TestToolDecisions:
         # The params of another tool are not this call's: its own arguments are, as mcp 1 gives no others.
         other = PaidCall(issuer, sent={"name": "other", "arguments": sent})
         assert await other(pay_invoice, invoice_id="inv_42", amount=12) == "paid"
-        first, second = api.bodies("/v1/decisions")
+        first, second = api.bodies("/v1/transactions/authorize")
         assert (first["transaction_id"], first["call_digest"]) == ("idem_7", call_digest("pay_invoice", sent))
         assert first["approval"]["details_digest"] == details_digest(sent)
         bound = {"invoice_id": "inv_42", "amount": 12}
@@ -529,7 +529,7 @@ class TestToolDecisions:
     async def test_a_key_billing_will_not_replay_is_the_tools_error(
         self, issuer: MockIssuer, code: str, why: str
     ) -> None:
-        from tests.test_decisions import FakeAuthz, error
+        from tests.test_transactions import FakeAuthz, error
 
         api = FakeAuthz()
         api.decision = lambda body, n: error(422, code)
@@ -550,7 +550,7 @@ class TestToolDecisions:
         from starlette.testclient import TestClient
 
         from pontive import call_digest
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         api = FakeAuthz()
         rs = make_rs(issuer)
@@ -601,7 +601,7 @@ class TestToolDecisions:
             'Error executing tool pay_invoice: The tool "pay_invoice" was not run: it has no transaction id'
             " (transaction_id_required); call again with an idempotency_key argument."
         )
-        (body,) = api.bodies("/v1/decisions")
+        (body,) = api.bodies("/v1/transactions/authorize")
         assert body["transaction_id"] == "idem_7"
         # The arguments as sent, not as the tool was called with them: "12", and no memo.
         assert body["call_digest"] == call_digest("pay_invoice", sent)
@@ -609,7 +609,7 @@ class TestToolDecisions:
         assert ran == ["inv_42"]
 
     async def test_the_mcp_server_sees_the_tools_own_arguments(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         server = MCPServer("t")
 
@@ -622,7 +622,7 @@ class TestToolDecisions:
         assert set(tool.input_schema["properties"]) == {"invoice_id", "amount"}
 
     def test_a_tool_is_configured_whole(self) -> None:
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         with pytest.raises(ValueError, match="not both"):
             ToolDecision(permission="p", resource={"type": "t", "id": "i"})
@@ -636,7 +636,7 @@ class TestToolDecisions:
                 return "paid"
 
         with pytest.raises(TypeError, match="AsyncPontive"):
-            ToolDecisions(FakeAuthz().sync_client().decisions, {})  # type: ignore[arg-type]
+            ToolDecisions(FakeAuthz().sync_client().transactions, {})  # type: ignore[arg-type]
 
 
 # --- the tool gate in front of an MCP server (pontive-spec 58 D6) -------------------------

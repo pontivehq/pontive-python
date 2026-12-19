@@ -7,7 +7,7 @@ Pontive SDK for Python.
 - Agent approvals (pontive-spec 51): :class:`ApprovalRequiredError`, :class:`ApprovalContext`,
   :func:`details_digest`, and :class:`CibaClient` for an agent asking a person first.
 - :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``), with
-  ``client.decisions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56),
+  ``client.transactions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56),
   which sends :func:`call_digest` of the call it pays for.
 - :class:`Platform` and :class:`AsyncPlatform`: the platform API client (``pontive.platform``).
 - ``pontive.ai``: metered LLM calls through the ``anthropic`` and ``openai`` SDKs, bound per request

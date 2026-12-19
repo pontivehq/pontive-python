@@ -25,7 +25,7 @@ VECTORS: list[dict[str, Any]] = json.loads(FILE.read_text())["vectors"]
 
 
 def test_the_file_is_the_shared_one() -> None:
-    # Byte for byte pontive-go's decisions/testdata/call-digest-vectors.json at pontivehq/pontive-go 457e336.
+    # Byte for byte pontive-go's transactions/testdata/call-digest-vectors.json at pontivehq/pontive-go 1666323.
     assert hashlib.sha256(FILE.read_bytes()).hexdigest() == (
         "98fa17b0a7bd3113fc8b3c5f3d4167e7af831c3fff18e803b26419fd906dbf39"
     )

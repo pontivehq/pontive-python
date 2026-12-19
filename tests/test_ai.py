@@ -24,7 +24,7 @@ import pytest
 import pontive
 from pontive import MeteredCallRefusedError, Principal, PrincipalActor, UnmeteredCallError
 from pontive._meter import engine, transport
-from pontive.management import AsyncPontive, CustomerUnresolvedError, Pontive, SettleDeliveryError, _decisions
+from pontive.management import AsyncPontive, CustomerUnresolvedError, Pontive, SettleDeliveryError, _transactions
 from pontive.management._ai import Binding
 
 KEY = "pontive_sk_sandbox_us_abcdefghijklmnopqrstuvwxyz012345"
@@ -393,12 +393,12 @@ def stream(
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(_decisions, "MAX_BACKGROUND_WAIT", 0.01)
+    monkeypatch.setattr(_transactions, "MAX_BACKGROUND_WAIT", 0.01)
     monkeypatch.setattr(engine, "_no_count", set())
     monkeypatch.setattr(transport, "_warned", set())
-    _decisions._live.clear()
+    _transactions._live.clear()
     yield
-    _decisions._live.clear()
+    _transactions._live.clear()
 
 
 @pytest.fixture

@@ -17,8 +17,8 @@ from .._util import trim_slash
 from ..errors import ConfigurationError
 from ._ai import AI, AsyncAI
 from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
-from ._decisions import AsyncDecisions, Decisions, SettleErrorHandler
 from ._generated.namespaces import AsyncNamespaces, Namespaces
+from ._transactions import AsyncTransactions, SettleErrorHandler, Transactions
 from ._usage import (
     AsyncEntitlements,
     AsyncUsage,
@@ -146,7 +146,7 @@ class Pontive(Namespaces):
 
     ``client.usage`` and ``client.entitlements`` attribute usage, checks and
     consumes to a verified token (``from_token``), and
-    ``client.decisions.require_and_consume`` and ``require_and_hold`` decide a
+    ``client.transactions.require_and_consume`` and ``require_and_hold`` decide a
     paid call in one request. Usage, settles and releases are sent in the
     background: :meth:`close` (or leaving ``with Pontive() as client``) sends
     what is left, as interpreter exit does.
@@ -157,7 +157,7 @@ class Pontive(Namespaces):
     #: Checks and consumes for a verified token.
     entitlements: Entitlements
     #: A paid call's authorization and entitlement in one request.
-    decisions: Decisions
+    transactions: Transactions
     #: Metered LLM calls through the provider's own SDK (``pontive.ai``).
     ai: AI
 
@@ -229,14 +229,17 @@ class Pontive(Namespaces):
         on_unavailable = OnUnavailable()
         self.usage = Usage(self.billing.usage, payer, on_usage_error)
         self.entitlements = Entitlements(self.billing.entitlements, payer, on_unavailable)
-        self.decisions = Decisions(
+        self.transactions = Transactions(
             self._core,
             entitlements=self.billing.entitlements,
             on_unavailable=on_unavailable,
             on_settle_error=on_settle_error,
         )
         self.ai = AI(
-            self._core, entitlements=self.billing.entitlements, decisions=self.decisions, on_unavailable=on_unavailable
+            self._core,
+            entitlements=self.billing.entitlements,
+            transactions=self.transactions,
+            on_unavailable=on_unavailable,
         )
 
     def close(self) -> None:
@@ -244,7 +247,7 @@ class Pontive(Namespaces):
         Sends the settles, releases, consumes and usage still queued, as interpreter exit does. The client stays usable;
         the HTTP client is yours to close, or the SDK's, which closes with the process.
         """
-        self.decisions.flush()
+        self.transactions.flush()
         self.usage.flush()
 
     def __enter__(self) -> Pontive:
@@ -271,8 +274,8 @@ class AsyncPontive(AsyncNamespaces):
     usage: AsyncUsage
     #: As :attr:`Pontive.entitlements`.
     entitlements: AsyncEntitlements
-    #: As :attr:`Pontive.decisions`.
-    decisions: AsyncDecisions
+    #: As :attr:`Pontive.transactions`.
+    transactions: AsyncTransactions
     #: As :attr:`Pontive.ai`: its bindings meter ``AsyncAnthropic`` and ``AsyncOpenAI``.
     ai: AsyncAI
 
@@ -318,19 +321,22 @@ class AsyncPontive(AsyncNamespaces):
         on_unavailable = OnUnavailable()
         self.usage = AsyncUsage(self.billing.usage, payer, on_usage_error)
         self.entitlements = AsyncEntitlements(self.billing.entitlements, payer, on_unavailable)
-        self.decisions = AsyncDecisions(
+        self.transactions = AsyncTransactions(
             self._core,
             entitlements=self.billing.entitlements,
             on_unavailable=on_unavailable,
             on_settle_error=on_settle_error,
         )
         self.ai = AsyncAI(
-            self._core, entitlements=self.billing.entitlements, decisions=self.decisions, on_unavailable=on_unavailable
+            self._core,
+            entitlements=self.billing.entitlements,
+            transactions=self.transactions,
+            on_unavailable=on_unavailable,
         )
 
     async def close(self) -> None:
         """As :meth:`Pontive.close`; call it before the event loop ends."""
-        await self.decisions.flush()
+        await self.transactions.flush()
         await self.usage.flush()
 
     async def __aenter__(self) -> AsyncPontive:

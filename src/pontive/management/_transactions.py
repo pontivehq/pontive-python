@@ -1,10 +1,10 @@
 """
-Decisions for a paid call: ``client.decisions``, the generated namespace with
+A paid call's transaction: ``client.transactions``, the generated namespace with
 ``require_and_consume`` and ``require_and_hold`` written by hand beside its
-``decide`` (pontive-spec 56 §5, §6.1; 33, *SDK*).
+``authorize`` (pontive-spec 56 §5, §6.1; 33, *SDK*).
 
-One request to ``POST /v1/decisions`` answers both halves: may this principal
-do it, and is it paid for. A refusal raises a typed error with the coarse
+One request to ``POST /v1/transactions/authorize`` answers both halves: may
+this principal do it, and is it paid for. A refusal raises a typed error with the coarse
 decision attached. ``require_and_hold`` returns a handle whose settle or
 release is sent off the response path, in the background, retried, keyed by
 the hold id, until billing answers or the hold expires.
@@ -83,8 +83,8 @@ from ._errors import (
     SettleDeliveryError,
     retry_after_seconds,
 )
-from ._generated.namespaces import AsyncDecisions as _GeneratedAsyncDecisions
-from ._generated.namespaces import Decisions as _GeneratedDecisions
+from ._generated.namespaces import AsyncTransactions as _GeneratedAsyncTransactions
+from ._generated.namespaces import Transactions as _GeneratedTransactions
 from ._usage import (
     OnUnavailable,
     PropertyValue,
@@ -880,7 +880,7 @@ def decision_response(err: BaseException) -> AuthResponse | None:
     return None
 
 
-# --- client.decisions ---------------------------------------------------------------
+# --- client.transactions ---------------------------------------------------------------
 
 
 _NO_RETRIES: RequestOptions = {"max_retries": 0}
@@ -1134,10 +1134,10 @@ def late_hold_job(
 # --- end of the record-only consume switch --------------------------------------------------
 
 
-class Decisions(_GeneratedDecisions):
+class Transactions(_GeneratedTransactions):
     """
-    ``client.decisions``: a paid call's authorization and its entitlement
-    decided in one request (pontive-spec 56). ``decide`` is the route as it
+    ``client.transactions``: a paid call's authorization and its entitlement
+    decided in one request (pontive-spec 56). ``authorize`` is the route as it
     is; ``require_and_consume`` and ``require_and_hold`` take the principal
     your resource server verified, raise on a refusal, and handle holds,
     retries and a billing outage. The client's key holds the ``decision`` role.
@@ -1326,7 +1326,7 @@ class Decisions(_GeneratedDecisions):
         attempt = 0
         while True:
             try:
-                decision = self.decide(call.body, request_options=_options(request_options))
+                decision = self.authorize(call.body, request_options=_options(request_options))
             except RateLimitError as err:
                 wait = _wait(err, attempt, call)
                 if wait is None:
@@ -1428,8 +1428,8 @@ class Decisions(_GeneratedDecisions):
         )
 
 
-class AsyncDecisions(_GeneratedAsyncDecisions):
-    """:class:`Decisions` for asyncio: every call is awaited, and settles and releases run as tasks on the loop."""
+class AsyncTransactions(_GeneratedAsyncTransactions):
+    """:class:`Transactions` for asyncio: every call is awaited, and settles and releases run as tasks on the loop."""
 
     def __init__(
         self,
@@ -1465,7 +1465,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         deadline: float | None = None,
         request_options: RequestOptions | None = None,
     ) -> Decision:
-        """As :meth:`Decisions.require_and_consume`."""
+        """As :meth:`Transactions.require_and_consume`."""
         req = _call(
             principal,
             mode="consume",
@@ -1513,7 +1513,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         deadline: float | None = None,
         request_options: RequestOptions | None = None,
     ) -> AsyncDecisionHold:
-        """As :meth:`Decisions.require_and_hold`."""
+        """As :meth:`Transactions.require_and_hold`."""
         req = _call(
             principal,
             mode="hold",
@@ -1544,7 +1544,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         return AsyncDecisionHold(self, req, decision)
 
     async def flush(self) -> None:
-        """As :meth:`Decisions.flush`."""
+        """As :meth:`Transactions.flush`."""
         await self._background.flush()
 
     # --- internals ------------------------------------------------------------------
@@ -1553,7 +1553,7 @@ class AsyncDecisions(_GeneratedAsyncDecisions):
         attempt = 0
         while True:
             try:
-                decision = await self.decide(call.body, request_options=_options(request_options))
+                decision = await self.authorize(call.body, request_options=_options(request_options))
             except RateLimitError as err:
                 wait = _wait(err, attempt, call)
                 if wait is None:
@@ -1698,14 +1698,14 @@ class DecisionHold(_HoldBase):
     is settled or released once. As a context manager, a block that raises
     before settling releases it::
 
-        with client.decisions.require_and_hold(principal, ...) as hold:
+        with client.transactions.require_and_hold(principal, ...) as hold:
             answer = call_the_model()
             hold.settle([{"feature": "llm_output_tokens", "quantity": answer.usage.output_tokens}])
     """
 
-    def __init__(self, decisions: Decisions, call: _Call, decision: Decision) -> None:
+    def __init__(self, transactions: Transactions, call: _Call, decision: Decision) -> None:
         super().__init__(call, decision)
-        self._decisions = decisions
+        self._transactions = transactions
 
     def settle(self, lines: Sequence[SettleLine]) -> None:
         """
@@ -1714,12 +1714,12 @@ class DecisionHold(_HoldBase):
         """
         settled = _settle_lines(lines)
         self._close("settled")
-        self._decisions._settle(self, settled)
+        self._transactions._settle(self, settled)
 
     def release(self) -> None:
         """Frees the hold of a call that did not run, recording nothing. Returns at once."""
         self._close("released")
-        self._decisions._release(self)
+        self._transactions._release(self)
 
     def __enter__(self) -> DecisionHold:
         return self
@@ -1734,20 +1734,20 @@ class DecisionHold(_HoldBase):
 class AsyncDecisionHold(_HoldBase):
     """:class:`DecisionHold` for asyncio: ``settle`` and ``release`` are awaited, and return at once."""
 
-    def __init__(self, decisions: AsyncDecisions, call: _Call, decision: Decision) -> None:
+    def __init__(self, transactions: AsyncTransactions, call: _Call, decision: Decision) -> None:
         super().__init__(call, decision)
-        self._decisions = decisions
+        self._transactions = transactions
 
     async def settle(self, lines: Sequence[SettleLine]) -> None:
         """As :meth:`DecisionHold.settle`."""
         settled = _settle_lines(lines)
         self._close("settled")
-        self._decisions._settle(self, settled)
+        self._transactions._settle(self, settled)
 
     async def release(self) -> None:
         """As :meth:`DecisionHold.release`."""
         self._close("released")
-        self._decisions._release(self)
+        self._transactions._release(self)
 
     async def __aenter__(self) -> AsyncDecisionHold:
         return self

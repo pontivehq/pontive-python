@@ -199,16 +199,16 @@ class TestSessions:
 def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
     from pontive import ResourceRef
     from pontive.fastapi import require_and_consume, require_and_hold, route_call
-    from tests.test_decisions import FakeAuthz
+    from tests.test_transactions import FakeAuthz
 
     api = FakeAuthz()
-    decisions = api.async_client().decisions
+    transactions = api.async_client().transactions
     rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
     app = FastAPI()
     add_resource_server(app, rs)
     pay = require_and_consume(
         rs,
-        decisions,
+        transactions,
         permission="invoice_pay",
         resource=lambda request: ResourceRef("invoice", request.path_params["id"]),
         feature="ai_credits",
@@ -219,7 +219,7 @@ def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
     )
     summarize = require_and_hold(
         rs,
-        decisions,
+        transactions,
         permission="doc_read",
         resource={"type": "doc", "id": "doc_1"},
         lines=[{"feature": "llm_output_tokens", "quantity": 4000}],
@@ -238,7 +238,7 @@ def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
 
     @app.post("/direct")
     async def direct(request: Request, principal: Principal = Depends(require_bearer(rs))) -> dict[str, Any]:
-        await decisions.require_and_consume(
+        await transactions.require_and_consume(
             principal,
             permission="p",
             resource=ResourceRef("doc", "d"),
@@ -248,7 +248,7 @@ def paid_app(issuer: MockIssuer) -> tuple[TestClient, Any, Any]:
         )
         return {}
 
-    return TestClient(app, base_url=RESOURCE, raise_server_exceptions=False), api, decisions
+    return TestClient(app, base_url=RESOURCE, raise_server_exceptions=False), api, transactions
 
 
 def closed(api: Any, *paths: str) -> None:
@@ -262,17 +262,17 @@ def closed(api: Any, *paths: str) -> None:
 def held_app(issuer: MockIssuer, *, recorded: bool = True) -> tuple[TestClient, Any]:
     """Held routes that answer as asked: ``status`` to answer, ``usage`` to report."""
     from pontive.fastapi import require_and_hold
-    from tests.test_decisions import FakeAuthz
+    from tests.test_transactions import FakeAuthz
 
     api = FakeAuthz()
-    decisions = api.async_client().decisions
+    transactions = api.async_client().transactions
     rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
     app = FastAPI()
     if recorded:
         add_resource_server(app, rs)
     summarize = require_and_hold(
         rs,
-        decisions,
+        transactions,
         permission="doc_read",
         resource={"type": "doc", "id": "doc_1"},
         lines=[{"feature": "llm_output_tokens", "quantity": 4000}],
@@ -314,10 +314,10 @@ class TestPaidRoutes:
     def test_a_route_held_to_a_consume(self, issuer: MockIssuer) -> None:
         from pontive import details_digest
 
-        client, api, _decisions = paid_app(issuer)
+        client, api, _transactions = paid_app(issuer)
         res = client.post("/invoices/inv_42/pay", json={"amount": 2500}, headers=self.headers(issuer))
         assert res.status_code == 200 and res.json() == {"allowed": True}
-        (body,) = api.bodies("/v1/decisions")
+        (body,) = api.bodies("/v1/transactions/authorize")
         assert (body["transaction_id"], body["resource"]) == ("req_1", {"type": "invoice", "id": "inv_42"})
         assert body["approval"] == {"summary": "Pay invoice inv_42", "details_digest": details_digest({"amount": 2500})}
         # The call is the route's, by its template, with its path parameters and query; and the API is the
@@ -326,9 +326,9 @@ class TestPaidRoutes:
         assert (body["call_digest"], body["audience"]) == (want, RESOURCE)
 
     def test_refusals_answer_as_the_spec_says(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import LIMIT, error, refused, reply
+        from tests.test_transactions import LIMIT, error, refused, reply
 
-        client, api, _decisions = paid_app(issuer)
+        client, api, _transactions = paid_app(issuer)
         headers = self.headers(issuer)
         api.decision = lambda body, n: reply(200, refused("entitlement", "actor_limit_reached"))
         res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
@@ -363,21 +363,23 @@ class TestPaidRoutes:
         assert client.post("/direct", headers=headers).status_code == 402
         api.decision = lambda body, n: error(422, "idempotency_key_reused")
         assert client.post("/direct", headers=headers).status_code == 422
-        assert api.bodies("/v1/decisions")[-1]["call_digest"] == call_digest("POST /direct", {"path": {}, "query": {}})
+        assert api.bodies("/v1/transactions/authorize")[-1]["call_digest"] == call_digest(
+            "POST /direct", {"path": {}, "query": {}}
+        )
 
     def test_a_route_call_by_its_template_under_a_mount(self, issuer: MockIssuer) -> None:
         from pontive.fastapi import require_and_consume, route_call
-        from tests.test_decisions import FakeAuthz
+        from tests.test_transactions import FakeAuthz
 
         api = FakeAuthz()
-        decisions = api.async_client().decisions
+        transactions = api.async_client().transactions
         rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
 
         async def body(request: Request) -> Any:
             return {"body": await request.json()}
 
         pay = require_and_consume(
-            rs, decisions, permission="p", resource={"type": "doc", "id": "d"}, feature="f", call_arguments=body
+            rs, transactions, permission="p", resource={"type": "doc", "id": "d"}, feature="f", call_arguments=body
         )
         inner = FastAPI()
         calls: list[Any] = []
@@ -398,11 +400,11 @@ class TestPaidRoutes:
         assert call.name == "POST /v1/files/{path}"
         assert call.arguments == {"path": {"path": "a/b/c.txt"}, "query": {"x": ["1", ""], "y": ["a b"]}}
         # call_arguments takes the route details' place.
-        (sent,) = api.bodies("/v1/decisions")
+        (sent,) = api.bodies("/v1/transactions/authorize")
         assert sent["call_digest"] == call_digest("POST /v1/files/{path}", {"body": {"n": 1}})
 
     def test_scopes_first_and_a_transaction_id_required(self, issuer: MockIssuer) -> None:
-        client, api, _decisions = paid_app(issuer)
+        client, api, _transactions = paid_app(issuer)
         res = client.post("/invoices/inv_42/pay", json={}, headers=self.headers(issuer, scope="other"))
         assert res.status_code == 403 and res.json()["error"] == "insufficient_scope"
         headers = self.headers(issuer)
@@ -413,9 +415,9 @@ class TestPaidRoutes:
         assert api.calls == []
 
     def test_a_held_route_settles_its_usage_or_releases(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import held, reply
+        from tests.test_transactions import held, reply
 
-        client, api, _decisions = paid_app(issuer)
+        client, api, _transactions = paid_app(issuer)
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
         with client:
             res = client.post("/summaries", headers=self.headers(issuer))
@@ -429,7 +431,7 @@ class TestPaidRoutes:
         assert len(api.to("/v1/entitlements/holds/hold_2/release")) == 1
 
     def test_a_held_route_that_reports_no_usage_is_closed_by_what_it_answered(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import held, reply
+        from tests.test_transactions import held, reply
 
         client, api = held_app(issuer)
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
@@ -458,7 +460,7 @@ class TestPaidRoutes:
             assert api.to(f"/v1/entitlements/holds/hold_{n}/settle") == [], n
 
     def test_a_held_route_that_reports_usage_settles_it_whatever_it_answered(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import held, reply
+        from tests.test_transactions import held, reply
 
         client, api = held_app(issuer)
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
@@ -476,7 +478,7 @@ class TestPaidRoutes:
             assert api.to(f"/v1/entitlements/holds/hold_{n}/release") == [], n
 
     def test_without_add_resource_server_a_returned_answer_counts_as_success(self, issuer: MockIssuer) -> None:
-        from tests.test_decisions import held, reply
+        from tests.test_transactions import held, reply
 
         client, api = held_app(issuer, recorded=False)
         api.decision = lambda body, n: reply(200, held(f"hold_{n}"))
