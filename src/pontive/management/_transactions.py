@@ -58,12 +58,13 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from .. import _util
-from ..approval import ApprovalContext, approval_request_of, call_digest
+from ..approval import ApprovalContext, approval_request_of, call_digest, details_digest
 from ..authorization import ResourceRef
 from ..errors import (
     ApprovalRequiredError,
     AuthorizationRefusedError,
     BearerError,
+    CallerError,
     EntitlementRefusedError,
     InsufficientScopeError,
     TransactionIdRequiredError,
@@ -125,6 +126,48 @@ BACKGROUND_WORKERS = 4
 SettleErrorHandler = Callable[[SettleDeliveryError], None]
 
 _logger = logging.getLogger("pontive")
+
+# The words of each CallerError the SDK raises, each written once and never with a value the caller
+# sent: what cannot be decided, and where the caller can say, what to send instead. pontive-go's.
+_TRANSACTION_ID_FORM = "1 to 128 printable ASCII characters"
+_UNCANONICAL = "a member is named twice, a number is out of range, or a string is not UTF-8"
+#: A transaction id the decision route would refuse, wherever the server read it from.
+_CALLER_TRANSACTION_ID = f"the call's transaction id is not {_TRANSACTION_ID_FORM}"
+#: A tool call's transaction id the decision route would refuse, read from its idempotency_key argument or
+#: made from its session: one the caller fixes with a key of its own. Pontive Tollgate's words.
+_CALLER_IDEMPOTENCY_KEY = (
+    f"the call's transaction id is invalid; call again with an idempotency_key argument of {_TRANSACTION_ID_FORM}"
+)
+#: A call's arguments RFC 8785 refuses.
+_CALLER_ARGUMENTS_CANONICAL = f"the call's arguments cannot be canonicalized: {_UNCANONICAL}"
+#: An approval's details RFC 8785 refuses.
+_CALLER_DETAILS_CANONICAL = f"the call's details cannot be canonicalized: {_UNCANONICAL}"
+#: The longest transaction id billing records, and so the decision route takes.
+_MAX_TRANSACTION_ID = 128
+
+
+def _transaction_id_problem(transaction_id: str) -> str | None:
+    """Why the decision route would refuse a transaction id that is not empty, for the log; None when it takes it."""
+    if len(transaction_id) > _MAX_TRANSACTION_ID:
+        return f"it is {len(transaction_id)} characters, more than {_MAX_TRANSACTION_ID}"
+    for i, char in enumerate(transaction_id):
+        if not " " <= char <= "~":
+            return f"its character {i} is not printable ASCII"
+    return None
+
+
+def _details_digest(details: Any) -> str:
+    """
+    :func:`~pontive.details_digest` of a call's details: details RFC 8785
+    refuses, a number out of range or a string UTF-8 cannot encode, are a
+    :class:`~pontive.CallerError`; a value JSON cannot hold is the server's.
+    """
+    try:
+        return details_digest(details)
+    except TypeError:
+        raise
+    except ValueError as err:
+        raise CallerError(_CALLER_DETAILS_CANONICAL, err) from err
 
 
 class DecisionHoldLine(TypedDict, total=False):
@@ -197,8 +240,12 @@ def _call_digest(call: object) -> str:
         )
     try:
         return call_digest(name, arguments)
-    except (TypeError, ValueError) as err:
+    except TypeError as err:
+        # A value JSON cannot hold, which no caller sends: the server's to fix.
         raise ValueError(f"pontive: the call {name} cannot be digested: {err}") from err
+    except ValueError as err:
+        # A number out of range or a string UTF-8 cannot encode: the arguments as the caller sent them.
+        raise CallerError(_CALLER_ARGUMENTS_CANONICAL, err) from err
 
 
 def tool_transaction_id(
@@ -216,19 +263,31 @@ def tool_transaction_id(
     transport's retries of one call. A stateless server, as MCP 2026-07-28 is
     served, has no session id, so a call with neither of the first two raises
     :class:`~pontive.TransactionIdRequiredError`, and is not run.
+
+    A transaction id read from the argument, or made from the session, that
+    is not 1 to 128 printable ASCII characters, such as one a long JSON-RPC
+    request id makes, raises :class:`~pontive.CallerError`, the caller's to
+    fix with a key of its own. ``mapped`` is returned as it is: the decision
+    refuses one out of bounds.
     """
     if isinstance(mapped, str) and mapped:
         return mapped
     key = arguments.get(IDEMPOTENCY_KEY_ARGUMENT) if isinstance(arguments, Mapping) else None
-    if isinstance(key, str) and key:
-        return key
-    try:
-        return session_transaction_id(session_id, request_id)
-    except TransactionIdRequiredError:
-        raise TransactionIdRequiredError(
-            "pontive: the tool's map gives no transaction id, the call has no idempotency_key argument, and there is"
-            " no MCP session id and JSON-RPC request id"
-        ) from None
+    transaction_id = key if isinstance(key, str) and key else None
+    source = f"the {IDEMPOTENCY_KEY_ARGUMENT} argument"
+    if transaction_id is None:
+        try:
+            transaction_id = session_transaction_id(session_id, request_id)
+        except TransactionIdRequiredError:
+            raise TransactionIdRequiredError(
+                "pontive: the tool's map gives no transaction id, the call has no idempotency_key argument, and"
+                " there is no MCP session id and JSON-RPC request id"
+            ) from None
+        source = "the transaction id made from the MCP session id and the JSON-RPC request id"
+    problem = _transaction_id_problem(transaction_id)
+    if problem is not None:
+        raise CallerError(_CALLER_IDEMPOTENCY_KEY, ValueError(f"{source}: {problem}"))
+    return transaction_id
 
 
 def session_transaction_id(session_id: str | None, request_id: str | int | None) -> str:
@@ -351,6 +410,10 @@ def _call(
     who = _principal(principal)
     if not isinstance(transaction_id, str) or not transaction_id:
         raise TransactionIdRequiredError()
+    problem = _transaction_id_problem(transaction_id)
+    if problem is not None:
+        # The server reads it from the call, so the caller's to fix: nothing is asked.
+        raise CallerError(_CALLER_TRANSACTION_ID, ValueError(f"transaction_id: {problem}"))
     digest = _call_digest(call)
     refused = _scope_error(who, scopes)
     if refused is not None:
@@ -847,6 +910,10 @@ def decision_response(err: BaseException) -> AuthResponse | None:
     which is yours to handle:
 
     - ``400`` ``transaction_id_required`` for a call without its transaction id;
+    - ``400`` ``invalid_request`` for a :class:`~pontive.CallerError`, a call
+      its caller can fix, with its message: a transaction id that is not 1 to
+      128 printable ASCII characters, or arguments RFC 8785 cannot
+      canonicalize;
     - ``401`` ``invalid_token`` for a token the route did not verify;
     - ``403`` for a refusal by authorization (``insufficient_permission``), a
       missing scope (``insufficient_scope``), or an approval;
@@ -858,13 +925,18 @@ def decision_response(err: BaseException) -> AuthResponse | None:
       ``hold_limit_reached``;
     - ``503`` when Pontive did not answer for authorization or billing.
 
-    The body never carries the decision's explanation.
+    The body never carries the decision's explanation, nor any error's own
+    text.
     """
-    if isinstance(err, (BearerError, ApprovalRequiredError, EntitlementRefusedError, TransactionIdRequiredError)):
+    if isinstance(
+        err, (BearerError, ApprovalRequiredError, EntitlementRefusedError, TransactionIdRequiredError, CallerError)
+    ):
         return err.to_response()
     if isinstance(err, APIError) and err.code == "invalid_token":
         # The token the route did not verify: the caller gets a new one.
-        return BearerError(401, "invalid_token", 'Bearer error="invalid_token"', "the token is not valid").to_response()
+        return BearerError(
+            401, "invalid_token", 'Bearer error="invalid_token"', "Pontive did not accept the token"
+        ).to_response()
     headers = [("content-type", "application/json"), ("cache-control", "no-store")]
     if isinstance(err, (IdempotencyKeyReusedError, IdempotencyKeyExhaustedError)):
         code = "idempotency_key_reused" if isinstance(err, IdempotencyKeyReusedError) else "idempotency_key_exhausted"
@@ -878,6 +950,19 @@ def decision_response(err: BaseException) -> AuthResponse | None:
     if isinstance(err, (AuthorizationUnavailableError, EntitlementUnavailableError)):
         return AuthResponse(503, headers, json.dumps({"error": {"code": err.code}}).encode())
     return None
+
+
+def undecided_response(err: BaseException) -> AuthResponse:
+    """
+    The answer to a paid call that cannot be decided as sent, as the HTTP
+    middleware gives it for an error from the functions that read the
+    request: ``400`` ``invalid_request`` with the message of the
+    :class:`~pontive.CallerError` it is, or in the same words whatever else
+    it says, ``"The call could not be decided as sent."``. ``err`` is
+    logged, and its text never answered.
+    """
+    _logger.warning("[pontive] a paid call could not be decided as sent; it is refused invalid_request", exc_info=err)
+    return err.to_response() if isinstance(err, CallerError) else CallerError().to_response()
 
 
 # --- client.transactions ---------------------------------------------------------------

@@ -105,14 +105,17 @@ from .errors import (
     ApprovalUnavailableError,
     AuthorizationRefusedError,
     BearerError,
+    CallerError,
     EntitlementRefusedError,
     TransactionIdRequiredError,
 )
 from .management import (
     IDEMPOTENCY_KEY_ARGUMENT,
+    APIError,
     AsyncDecisionHold,
     AsyncTransactions,
     AuthorizationUnavailableError,
+    CustomerUnresolvedError,
     DecisionCall,
     DecisionHoldLine,
     EntitlementUnavailableError,
@@ -245,8 +248,13 @@ async def _elicit(ctx: Any, err: ApprovalRequiredError) -> bool:
 
 
 def _approval_text(err: ApprovalRequiredError) -> str:
+    """A tool error's words for an approval, never the error's own text: why it is unavailable is for the log."""
     if isinstance(err, ApprovalUnavailableError):
-        return f"This call needs a person's approval, which this server cannot ask for: {err}"
+        _logger.warning("[pontive] a gated tool call was refused approval_unavailable: %s", err)
+        return (
+            "This call needs a person's approval, which this server cannot ask for right now (approval_unavailable)."
+            " It was not made."
+        )
     if err.reason in ("approval_denied", "approval_expired"):
         verb = "denied" if err.reason == "approval_denied" else "expired before anyone decided"
         return f"The approval for this call was {verb}. Calling the tool again asks again."
@@ -308,6 +316,11 @@ class ToolDecision:
     :func:`report_usage` settles it after, or the held lines are settled when
     it reports none. Any field but ``permission`` and
     ``feature`` may be a function of the tool's arguments.
+
+    A function that raises leaves the tool not run, and its error says
+    ``it could not be decided as sent``, or with a
+    :class:`~pontive.CallerError`, its message: raise one to tell the caller
+    what to change. The error is logged, and no tool result carries its text.
     """
 
     permission: str
@@ -428,6 +441,18 @@ def _sent_arguments(ctx: Any, name: str, bound: Mapping[str, Any]) -> Mapping[st
     return arguments if isinstance(arguments, Mapping) else bound
 
 
+def _digest(details: Mapping[str, Any]) -> str | None:
+    """
+    The digest a one-call approval binds the tool's arguments by; None for
+    arguments it cannot be made of, whose ``call_digest`` refuses the call
+    first, saying why.
+    """
+    try:
+        return details_digest(details)
+    except (TypeError, ValueError):
+        return None
+
+
 def _transaction_id(entry: ToolDecision, ctx: Any, bound: Mapping[str, Any], sent: Mapping[str, Any]) -> str:
     """The order :func:`~pontive.management.tool_transaction_id` gives: the map's, the argument, the session."""
     mapped = entry.transaction_id(bound) if entry.transaction_id is not None else None
@@ -483,36 +508,72 @@ def _entitlement_why(err: EntitlementRefusedError, feature: str | None) -> str:
     return known.get(err.reason, f"refused ({err.reason})")
 
 
-def _refusal_text(tool: str, err: Exception, feature: str | None) -> str | None:
-    """
-    The tool error of a refused paid tool, ``The tool "pay_invoice" was not
-    run: …``, naming the reason and never the explanation; None for an error
-    that is not a refusal. A transaction id billing will not replay says the
-    call needs a new key, and a call with none asks for an ``idempotency_key``.
-    """
+def _refusal_why(err: BaseException, feature: str | None) -> str | None:
+    """The reason in words of each error a paid tool's refusal names; None for any other."""
     if isinstance(err, TransactionIdRequiredError):
-        why = f"it has no transaction id ({err.code}); call again with an {IDEMPOTENCY_KEY_ARGUMENT} argument"
-    elif isinstance(err, IdempotencyKeyReusedError):
-        why = (
+        return f"it has no transaction id ({err.code}); call again with an {IDEMPOTENCY_KEY_ARGUMENT} argument"
+    if isinstance(err, CallerError):
+        return f"it could not be decided: {err.message}" if err.message else _UNDECIDED_AS_SENT
+    if isinstance(err, IdempotencyKeyReusedError):
+        return (
             "its idempotency key was already used for a different call (idempotency_key_reused); call again with a"
             " new key"
         )
-    elif isinstance(err, IdempotencyKeyExhaustedError):
-        why = "its idempotency key can no longer be replayed (idempotency_key_exhausted); call again with a new key"
-    elif isinstance(err, AuthorizationRefusedError):
-        why = _authorization_why(err)
-    elif isinstance(err, BearerError):
-        why = err.description
-    elif isinstance(err, EntitlementRefusedError):
-        why = _entitlement_why(err, feature)
-    elif isinstance(err, RateLimitError) and err.code in ("consume_busy", "hold_limit_reached"):
+    if isinstance(err, IdempotencyKeyExhaustedError):
+        return "its idempotency key can no longer be replayed (idempotency_key_exhausted); call again with a new key"
+    if isinstance(err, AuthorizationRefusedError):
+        return _authorization_why(err)
+    if isinstance(err, BearerError):
+        return err.description
+    if isinstance(err, EntitlementRefusedError):
+        return _entitlement_why(err, feature)
+    if isinstance(err, RateLimitError) and err.code in ("consume_busy", "hold_limit_reached"):
         wait = f"; try again in {math.ceil(err.retry_after)} seconds" if err.retry_after is not None else ""
-        why = f"it could not be decided now ({err.code}){wait}"
-    elif isinstance(err, (AuthorizationUnavailableError, EntitlementUnavailableError)):
-        why = f"it could not be decided now ({err.code}); try again shortly"
-    else:
-        return None
+        return f"it could not be decided now ({err.code}){wait}"
+    if isinstance(err, (AuthorizationUnavailableError, EntitlementUnavailableError)):
+        return f"it could not be decided now ({err.code}); try again shortly"
+    if isinstance(err, CustomerUnresolvedError) or (isinstance(err, APIError) and err.code == "customer_unresolved"):
+        return "no billing account pays for this caller (customer_unresolved)"
+    if isinstance(err, APIError) and err.code == "invalid_token":
+        return "Pontive did not accept the token (invalid_token)"
+    return None
+
+
+#: A tool error's reason for a call the map's functions could not make a decision of, and for a
+#: :class:`~pontive.CallerError` with no message.
+_UNDECIDED_AS_SENT = "it could not be decided as sent"
+#: A tool error's reason for any other error: its text is for the log.
+_UNDECIDED = "it could not be decided"
+
+
+def _not_run(tool: str, why: str) -> str:
     return f'The tool "{tool}" was not run: {why}.'
+
+
+def _refusal_text(tool: str, err: BaseException, feature: str | None) -> str:
+    """
+    The tool error of a paid tool that was not run, ``The tool "pay_invoice"
+    was not run: …``, naming the reason and never the explanation, nor any
+    error's own text. A transaction id billing will not replay says the call
+    needs a new key, and a call with none asks for an ``idempotency_key``. A
+    :class:`~pontive.CallerError` says its message, and any other error
+    ``it could not be decided``.
+    """
+    why = _refusal_why(err, feature)
+    return _not_run(tool, _UNDECIDED if why is None else why)
+
+
+def _undecided(tool: str, err: BaseException) -> Exception:
+    """
+    The tool error of a call the map's functions could not make a decision
+    of: the :class:`~pontive.CallerError`'s message, or ``it could not be
+    decided as sent`` whatever else they raised. ``err`` is logged, and its
+    text never answered.
+    """
+    _logger.warning("[pontive] the call to the paid tool %r could not be decided as sent", tool, exc_info=err)
+    if isinstance(err, CallerError) and err.message:
+        return _tool_error(_not_run(tool, f"it could not be decided: {err.message}"))
+    return _tool_error(_not_run(tool, _UNDECIDED_AS_SENT))
 
 
 class ToolDecisions:
@@ -605,33 +666,41 @@ class ToolDecisions:
         try:
             transaction_id = _transaction_id(entry, ctx, arguments, sent)
         except TransactionIdRequiredError as err:
-            raise _tool_error(_refusal_text(name, err, None) or str(err)) from None
-        options: dict[str, Any] = {
-            "permission": entry.permission,
-            "resource": _arg(entry.resource, arguments),
-            "transaction_id": transaction_id,
-            # What a replay of the transaction id must repeat: the tool and its arguments, as sent.
-            "call": DecisionCall(name, sent),
-            "event_type": entry.event_type,
-            "properties": _arg(entry.properties, arguments),
-            "customer_id": _arg(entry.customer_id, arguments),
-            "scopes": entry.scopes,
-            # A tool call is an action: a one-call approval is bound to its arguments.
-            "approval": ApprovalContext(summary=_arg(entry.summary, arguments), details_digest=details_digest(sent)),
-        }
+            raise _tool_error(_refusal_text(name, err, None)) from None
+        except Exception as err:
+            raise _undecided(name, err) from None
+        try:
+            options: dict[str, Any] = {
+                "permission": entry.permission,
+                "resource": _arg(entry.resource, arguments),
+                "transaction_id": transaction_id,
+                # What a replay of the transaction id must repeat: the tool and its arguments, as sent.
+                "call": DecisionCall(name, sent),
+                "event_type": entry.event_type,
+                "properties": _arg(entry.properties, arguments),
+                "customer_id": _arg(entry.customer_id, arguments),
+                "scopes": entry.scopes,
+                # A tool call is an action: a one-call approval is bound to its arguments.
+                "approval": ApprovalContext(summary=_arg(entry.summary, arguments), details_digest=_digest(sent)),
+            }
+            lines: Sequence[DecisionHoldLine] | None = _arg(entry.lines, arguments) if entry.lines is not None else None
+            quantity: Quantity | None = _arg(entry.quantity, arguments) if lines is None else None
+        except Exception as err:
+            raise _undecided(name, err) from None
+        feature = entry.feature or (lines[0].get("feature") if lines else None)
         elicited = False
         while True:
             try:
-                if entry.lines is not None:
+                if lines is not None:
                     return await self.transactions.require_and_hold(
                         principal,
-                        lines=_arg(entry.lines, arguments),
+                        lines=lines,
                         hold_ttl=entry.hold_ttl,
                         estimate_margin=entry.estimate_margin,
                         **options,
                     )
                 await self.transactions.require_and_consume(
-                    principal, feature=entry.feature or "", quantity=_arg(entry.quantity, arguments), **options
+                    principal, feature=entry.feature or "", quantity=quantity, **options
                 )
                 return None
             except ApprovalRequiredError as err:
@@ -639,8 +708,7 @@ class ToolDecisions:
                     raise _tool_error(_approval_text(err)) from None
                 elicited = True
             except Exception as err:
-                lines = _arg(entry.lines, arguments) if entry.lines is not None else None
-                text = _refusal_text(name, err, entry.feature or (lines[0].get("feature") if lines else None))
-                if text is None:
-                    raise
-                raise _tool_error(text) from None
+                if isinstance(err, CallerError) or _refusal_why(err, feature) is None:
+                    # Its text is for the log: the caller is told only what _refusal_text says.
+                    _logger.warning("[pontive] the call to the paid tool %r was not decided", name, exc_info=err)
+                raise _tool_error(_refusal_text(name, err, feature)) from None

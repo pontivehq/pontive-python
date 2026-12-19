@@ -35,12 +35,32 @@ _ASYMMETRIC = {
 Key = RSAKey | ECKey
 
 
-class TokenInvalid(Exception):
-    """The token is bad (as opposed to: the keys could not be fetched)."""
+#: :attr:`TokenInvalid.description` for a cause no stable words name.
+_NOT_VALID = "the token is not valid"
+NOT_A_JWT = "the token is not a JWT"
+_ALGORITHM = "the token's signing algorithm is not accepted"
+_TYPE = "the token's type is not accepted"
+_ISSUER = "the token's issuer is not accepted"
+_AUDIENCE = "the token is not for this audience"
+_EXPIRED = "the token has expired"
+_NOT_YET = "the token is not valid yet"
+_SIGNATURE = "the token's signature does not verify"
+NO_KEY = "no key of the issuer matches the token"
+_CLAIM = "the token lacks a required claim"
 
-    def __init__(self, message: str, *, expired: bool = False) -> None:
+
+class TokenInvalid(Exception):
+    """
+    The token is bad (as opposed to: the keys could not be fetched). Its text
+    says what was found, for the log; :attr:`description` is what a caller is
+    told, in stable words that never carry a value the token held.
+    """
+
+    def __init__(self, message: str, *, expired: bool = False, description: str = _NOT_VALID) -> None:
         super().__init__(message)
         self.expired = expired
+        #: The cause in the stable words an ``error_description`` carries: pontive-go's.
+        self.description = _EXPIRED if expired else description
 
 
 def check_algorithms(algorithms: Iterable[str]) -> tuple[str, ...]:
@@ -58,9 +78,9 @@ def _json_segment(segment: str, what: str) -> dict[str, Any]:
     try:
         value = json.loads(b64url_decode(segment))
     except (ValueError, UnicodeDecodeError) as err:
-        raise TokenInvalid(f"the token's {what} is not base64url JSON") from err
+        raise TokenInvalid(f"the token's {what} is not base64url JSON", description=NOT_A_JWT) from err
     if not isinstance(value, dict):
-        raise TokenInvalid(f"the token's {what} is not a JSON object")
+        raise TokenInvalid(f"the token's {what} is not a JSON object", description=NOT_A_JWT)
     return value
 
 
@@ -68,7 +88,7 @@ def decode_unverified(token: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """The header and payload of a compact JWS, unverified. Anything else (a JWE, junk) is refused."""
     parts = token.split(".")
     if len(parts) != 3 or not all(parts[:2]):
-        raise TokenInvalid("the token is not a JWT")
+        raise TokenInvalid(NOT_A_JWT, description=NOT_A_JWT)
     return _json_segment(parts[0], "header"), _json_segment(parts[1], "payload")
 
 
@@ -88,20 +108,20 @@ def verify_signature(token: str, key: Key, algorithms: Collection[str]) -> None:
     try:
         jws.deserialize_compact(token, key, algorithms=list(algorithms))
     except (JoseError, ValueError, TypeError) as err:
-        raise TokenInvalid("signature verification failed") from err
+        raise TokenInvalid("signature verification failed", description=_SIGNATURE) from err
 
 
 def check_header(header: Mapping[str, Any], algorithms: Collection[str], typ: str | None) -> str:
     alg = header.get("alg")
     if not isinstance(alg, str) or alg not in algorithms:
-        raise TokenInvalid(f'the token\'s algorithm "{alg}" is not allowed')
+        raise TokenInvalid(f'the token\'s algorithm "{alg}" is not allowed', description=_ALGORITHM)
     if header.get("crit") is not None:
         raise TokenInvalid("the token names critical header parameters this verifier does not understand")
     if typ is not None:
         got = header.get("typ")
         normalized = got.lower().removeprefix("application/") if isinstance(got, str) else None
         if normalized != typ:
-            raise TokenInvalid(f'the token\'s "typ" is not "{typ}"')
+            raise TokenInvalid(f'the token\'s "typ" is not "{typ}"', description=_TYPE)
     return alg
 
 
@@ -115,15 +135,15 @@ def check_claims(
 ) -> None:
     for claim in required:
         if claim not in payload:
-            raise TokenInvalid(f'missing required "{claim}" claim')
+            raise TokenInvalid(f'missing required "{claim}" claim', description=_CLAIM)
     if issuer is not None and payload.get("iss") != issuer:
-        raise TokenInvalid('unexpected "iss" claim value')
+        raise TokenInvalid('unexpected "iss" claim value', description=_ISSUER)
     if audience is not None:
         aud = payload.get("aud")
         auds = [aud] if isinstance(aud, str) else aud if isinstance(aud, list) else []
         wanted = [audience] if isinstance(audience, str) else list(audience)
         if not any(a in auds for a in wanted):
-            raise TokenInvalid('unexpected "aud" claim value')
+            raise TokenInvalid('unexpected "aud" claim value', description=_AUDIENCE)
     current = now()
     for claim in ("exp", "nbf", "iat"):
         if claim in payload and not is_number(payload[claim]):
@@ -131,9 +151,9 @@ def check_claims(
     if "exp" in payload and payload["exp"] <= current - leeway:
         raise TokenInvalid('"exp" claim timestamp check failed', expired=True)
     if "nbf" in payload and payload["nbf"] > current + leeway:
-        raise TokenInvalid('"nbf" claim timestamp check failed')
+        raise TokenInvalid('"nbf" claim timestamp check failed', description=_NOT_YET)
     if "sub" in required and (not isinstance(payload.get("sub"), str) or not payload["sub"]):
-        raise TokenInvalid('"sub" claim must be a non-empty string')
+        raise TokenInvalid('"sub" claim must be a non-empty string', description=_CLAIM)
 
 
 #: Keys are kept this long, then refetched on the next verification.

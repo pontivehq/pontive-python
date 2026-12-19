@@ -18,7 +18,15 @@ import httpx
 
 from . import _http
 from ._http import Flow
-from ._jwt import DEFAULT_ALGORITHMS, KeySetCache, TokenInvalid, check_claims, check_header, decode_unverified
+from ._jwt import (
+    DEFAULT_ALGORITHMS,
+    NO_KEY,
+    KeySetCache,
+    TokenInvalid,
+    check_claims,
+    check_header,
+    decode_unverified,
+)
 from ._jwt import verify_signature as _verify_signature
 from ._util import trim_slash
 from .errors import PontiveError, TokenEndpointError
@@ -159,7 +167,7 @@ class Oidc:
                 yield from self._fetch_keys(disc.jwks_uri, cache)
             keys = cache.candidates(header)
         if not keys:
-            raise TokenInvalid("no key in the issuer's set matches the token")
+            raise TokenInvalid("no key in the issuer's set matches the token", description=NO_KEY)
 
         failure: TokenInvalid | None = None
         for key in keys:

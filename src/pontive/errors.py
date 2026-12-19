@@ -78,6 +78,9 @@ class InsufficientScopeError(BearerError):
         )
 
 
+_TRANSACTION_ID_REQUIRED_MESSAGE = "The call needs a transaction id, the same on every retry of it."
+
+
 class TransactionIdRequiredError(PontiveError, ValueError):
     """
     A paid call without its ``transaction_id``: one per call, fixed for it
@@ -93,10 +96,63 @@ class TransactionIdRequiredError(PontiveError, ValueError):
         )
 
     def to_response(self) -> AuthResponse:
+        """The ``400``, in the same words whatever the error says: its text is for the server's log."""
         return AuthResponse(
             400,
             [("content-type", "application/json"), ("cache-control", "no-store")],
-            json.dumps({"error": {"code": self.code, "message": str(self)}}).encode(),
+            json.dumps({"error": {"code": self.code, "message": _TRANSACTION_ID_REQUIRED_MESSAGE}}).encode(),
+        )
+
+
+#: invalid_request's message for a call that cannot be decided as sent, when no :class:`CallerError` says more.
+_INVALID_REQUEST_MESSAGE = "The call could not be decided as sent."
+
+
+class CallerError(PontiveError, ValueError):
+    """
+    A call that cannot be decided as sent, for a reason its caller can fix
+    (pontive-spec 56 §6.1, §6.2): :attr:`message` says what to change, in
+    words written for the caller, and the cause, when there is one, what was
+    found, for the log. Nothing was asked.
+
+    The SDK raises one only where the caller's own values are at fault: a
+    transaction id that is not 1 to 128 printable ASCII characters, an
+    ``idempotency_key`` argument out of those bounds or a transaction id a
+    long JSON-RPC request id makes from the session, and arguments RFC 8785
+    cannot canonicalize. Any other ``ValueError`` or ``TypeError``, such as a
+    decision without its permission, is the server's to fix. A function of
+    ``pontive.fastapi.require_and_consume`` or ``require_and_hold``, or of a
+    ``pontive.mcp.ToolDecision``, raises one to tell its caller what to
+    change::
+
+        raise CallerError("call again with an invoice_id argument")
+
+    Every answer says :attr:`message` and nothing else: :meth:`to_response`
+    and :func:`~pontive.management.decision_response` ``400 invalid_request``
+    with it as the message, and an MCP paid tool's error
+    ``The tool "pay_invoice" was not run: it could not be decided: {message}.``
+    No answer carries the cause's text, nor any other error's, which may
+    quote what the caller sent or name the server's code.
+    """
+
+    code = "invalid_request"
+
+    def __init__(self, message: str = "", cause: BaseException | None = None) -> None:
+        #: What the caller is told: a clause, lowercase and with no final period, naming what to change.
+        #: Write it yourself, never from an error's text or a value the caller sent. Empty, the answer is
+        #: invalid_request's own words, "The call could not be decided as sent.".
+        self.message = message
+        text = "pontive: invalid request" + (f": {message}" if message else "")
+        super().__init__(f"{text}: {cause}" if cause is not None else text)
+        if cause is not None:
+            self.__cause__ = cause
+
+    def to_response(self) -> AuthResponse:
+        """``400`` ``{"error": {"code": "invalid_request", "message": …}}``: :attr:`message`, never the cause."""
+        return AuthResponse(
+            400,
+            [("content-type", "application/json"), ("cache-control", "no-store")],
+            json.dumps({"error": {"code": self.code, "message": self.message or _INVALID_REQUEST_MESSAGE}}).encode(),
         )
 
 

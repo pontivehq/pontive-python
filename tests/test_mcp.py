@@ -545,6 +545,124 @@ class TestToolDecisions:
         assert str(err.value) == f'The tool "pay_invoice" was not run: {why}.'
         assert ran == []
 
+    async def test_a_function_of_the_map_that_raises_is_never_answered_with_its_text(
+        self, issuer: MockIssuer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from pontive import CallerError, ResourceRef
+        from tests.test_transactions import FakeAuthz
+
+        api = FakeAuthz()
+
+        def invoice(args: Any) -> ResourceRef:
+            if not args["invoice_id"].startswith("inv_"):
+                raise CallerError("call again with an invoice_id that starts with inv_")
+            if args["invoice_id"] == "inv_boom":
+                raise RuntimeError("db://admin:hunter2@db.internal is down")
+            return ResourceRef("invoice", args["invoice_id"])
+
+        tools = ToolDecisions(
+            api.async_client().transactions,
+            {
+                "pay_invoice": ToolDecision(
+                    permission="invoice_pay",
+                    resource=invoice,
+                    feature="ai_credits",
+                    quantity=lambda args: int(args["amount"]),  # "lots" raises ValueError, quoting it
+                ),
+                "pay_by_key": ToolDecision(
+                    permission="invoice_pay",
+                    resource={"type": "invoice", "id": "inv_1"},
+                    feature="ai_credits",
+                    transaction_id=lambda args: args["missing"],  # KeyError
+                ),
+            },
+        )
+        ran: list[str] = []
+
+        @tools
+        async def pay_invoice(invoice_id: str, amount: Any, ctx: Context) -> str:
+            ran.append(invoice_id)
+            return "paid"
+
+        @tools.tool("pay_by_key")
+        async def pay_by_key(ctx: Context) -> str:
+            ran.append("key")
+            return "paid"
+
+        with pytest.raises(tool_error()) as err:
+            await PaidCall(issuer)(pay_invoice, invoice_id="INV-42", amount=1)
+        assert str(err.value) == (
+            'The tool "pay_invoice" was not run: it could not be decided: call again with an invoice_id that starts'
+            " with inv_."
+        )
+        as_sent = 'The tool "pay_invoice" was not run: it could not be decided as sent.'
+        for arguments in ({"invoice_id": "inv_boom", "amount": 1}, {"invoice_id": "inv_1", "amount": "lots"}):
+            with pytest.raises(tool_error()) as err:
+                await PaidCall(issuer)(pay_invoice, **arguments)
+            assert str(err.value) == as_sent
+        with pytest.raises(tool_error()) as err:
+            await PaidCall(issuer)(pay_by_key)
+        assert str(err.value) == 'The tool "pay_by_key" was not run: it could not be decided as sent.'
+        # Logged, for the server; nothing was asked, and no tool ran.
+        assert "hunter2" in caplog.text and "lots" in caplog.text
+        assert api.calls == [] and ran == []
+
+    async def test_a_call_the_sdk_cannot_decide_says_what_to_change_and_never_an_error_s_text(
+        self, issuer: MockIssuer
+    ) -> None:
+        from tests.test_transactions import FakeAuthz, error
+
+        api = FakeAuthz()
+        tools = paid_tools(api)
+        ran: list[str] = []
+
+        @tools
+        async def pay_invoice(invoice_id: str, amount: Any, ctx: Context) -> str:
+            ran.append(invoice_id)
+            return "paid"
+
+        key = "k" * 129
+        sent = {"name": "pay_invoice", "arguments": {"invoice_id": "inv_42", "amount": 1, "idempotency_key": key}}
+        with pytest.raises(tool_error()) as err:
+            await PaidCall(issuer, sent=sent)(pay_invoice, invoice_id="inv_42", amount=1)
+        assert str(err.value) == (
+            'The tool "pay_invoice" was not run: it could not be decided: the call\'s transaction id is invalid; call'
+            " again with an idempotency_key argument of 1 to 128 printable ASCII characters."
+        )
+        # Arguments RFC 8785 refuses: no approval digest is made of them, and the call digest says why.
+        with pytest.raises(tool_error()) as err:
+            await PaidCall(issuer)(pay_invoice, invoice_id="inv_42", amount=float("inf"))
+        assert str(err.value) == (
+            'The tool "pay_invoice" was not run: it could not be decided: the call\'s arguments cannot be'
+            " canonicalized: a member is named twice, a number is out of range, or a string is not UTF-8."
+        )
+        assert api.calls == []
+
+        # A decision that fails in a way no refusal names: its text, which may be the server's, is not said.
+        answers = {
+            "invalid_token": (401, "Pontive did not accept the token (invalid_token)"),
+            "customer_unresolved": (422, "no billing account pays for this caller (customer_unresolved)"),
+            "internal_error": (500, "it could not be decided"),
+        }
+        for code, (status, why) in answers.items():
+
+            def decision(body: Any, n: int, status: int = status, code: str = code) -> httpx.Response:
+                return error(status, code)
+
+            api.decision = decision
+            with pytest.raises(tool_error()) as err:
+                await PaidCall(
+                    issuer,
+                    sent={
+                        "name": "pay_invoice",
+                        "arguments": {"invoice_id": "inv_42", "amount": 1, "idempotency_key": f"k_{code}"},
+                    },
+                )(pay_invoice, invoice_id="inv_42", amount=1)
+            assert str(err.value) == f'The tool "pay_invoice" was not run: {why}.', code
+        # The API's own message, "internal_error" here, is not said either.
+        assert "internal_error" not in str(err.value)
+        assert ran == []
+
     async def test_a_stateless_mcp_server_names_a_call_by_its_idempotency_key(self, issuer: MockIssuer) -> None:
         from mcp.server.transport_security import TransportSecuritySettings
         from starlette.testclient import TestClient

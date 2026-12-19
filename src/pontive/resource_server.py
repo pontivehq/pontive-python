@@ -449,7 +449,8 @@ class ResourceServer:
                 required=("exp", "sub"),
             )
         except TokenInvalid as err:
-            raise self._unauthorized(scopes, str(err), True) from None
+            # Stable words: the error's own text, which may quote the token, stays in the cause, for the log.
+            raise self._unauthorized(scopes, err.description, True) from err
 
         sub: str = payload["sub"]
         kind = _KINDS.get(sub.split("_", 1)[0]) if "_" in sub else None
@@ -616,11 +617,11 @@ class ResourceServer:
         the authorization client leaves to the caller: a token Pontive no
         longer accepts is a ``401``; anything else is ``approval_unavailable``.
         """
+        from .authorization import approval_unavailable
+
         if err.code == "invalid_token":
-            return self._unauthorized([], "Pontive refused the token", True)
-        return ApprovalUnavailableError(
-            f"{action} needs a person's approval, and Pontive could not be asked: {err}", permission=action
-        )
+            return self._unauthorized([], "Pontive did not accept the token", True)
+        return approval_unavailable(err, action)
 
     def _permission_gate(self, principal: Principal, permission: str) -> tuple[AuthorizationClient, ResourceRef]:
         from .authorization import ResourceRef
@@ -669,9 +670,16 @@ class ResourceServer:
                 permission=gated[0],
             )
         args: Mapping[str, Any] = arguments if arguments is not None else {}
+        try:
+            digest = details_digest(args)
+        except (TypeError, ValueError) as err:
+            # A number out of range, say: arguments no digest binds must not take an approval. Why is for the log.
+            raise self._insufficient_permission(
+                f'the arguments of the call to the tool "{name}" cannot be digested'
+            ) from err
         summarize = self._tool_summaries.get(name)
         summary = summarize(args) if summarize else f"Call {titles.get(name) or name}"
-        approval = ApprovalContext(summary=summary, details_digest=details_digest(args), request_id=request_id)
+        approval = ApprovalContext(summary=summary, details_digest=digest, request_id=request_id)
         # One check, on the first gated scope: reaching the tool through a sibling scope must not skip it.
         return authz, gated[0], self._api_id, approval
 
@@ -1153,7 +1161,8 @@ def _tool_calls(body: object) -> list[tuple[str, dict[str, Any] | None]]:
     try:
         value, end = _DECODER.raw_decode(text)
     except (ValueError, RecursionError) as err:
-        raise JSONRPCBodyError(JSONRPCBodyError.PARSE_ERROR, str(err) or type(err).__name__) from None
+        # The decoder's words stay in the cause, for the log: they may quote the body.
+        raise JSONRPCBodyError(JSONRPCBodyError.PARSE_ERROR, "it is not JSON") from err
     if end != len(text):
         raise _ambiguous("data follows the message")
     if isinstance(value, _Object):

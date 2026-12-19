@@ -20,6 +20,7 @@ from pontive import (
     ApprovalContext,
     ApprovalRequiredError,
     AuthorizationRefusedError,
+    CallerError,
     EntitlementRefusedError,
     InsufficientScopeError,
     Principal,
@@ -65,6 +66,7 @@ KINDS: dict[str, type[Exception]] = {
     "authorization_unavailable": AuthorizationUnavailableError,
     "entitlement_unavailable": EntitlementUnavailableError,
     "api_error": APIError,
+    "invalid_request": CallerError,
 }
 
 
@@ -150,10 +152,17 @@ def answer_of(vector: dict[str, Any]) -> Any:
 
 def check_error(vector: dict[str, Any], err: Exception) -> None:
     want = vector["error"]
-    kind = KINDS[want["kind"]]
-    assert isinstance(err, kind), f"{type(err).__name__} is not {kind.__name__}"
+    if want["kind"] == "invalid_request" and "message" not in want:
+        # The server's own: a ValueError or a TypeError that says nothing to the caller.
+        assert isinstance(err, (ValueError, TypeError)), f"{type(err).__name__} is no ValueError or TypeError"
+        assert not isinstance(err, (CallerError, TransactionIdRequiredError))
+    else:
+        kind = KINDS[want["kind"]]
+        assert isinstance(err, kind), f"{type(err).__name__} is not {kind.__name__}"
     if want["kind"] == "api_error":
         assert not isinstance(err, tuple(k for k in KINDS.values() if k is not APIError))
+    if isinstance(err, CallerError):
+        assert err.message == want["message"]
     if isinstance(err, InsufficientScopeError):
         assert err.scopes == want["scopes"]
     if isinstance(err, (AuthorizationRefusedError, EntitlementRefusedError)) or (
@@ -192,6 +201,8 @@ def check_error(vector: dict[str, Any], err: Exception) -> None:
             assert answered.header(name) == value
         if "limit" in http:
             assert error.get("limit") == http["limit"]
+        if "message" in http:
+            assert error["message"] == http["message"]
 
     if "tool_error" in vector:
         assert _refusal_text("pay_invoice", err, feature_of(vector)) == vector["tool_error"]
@@ -240,14 +251,27 @@ def _isolated() -> Any:
 
 
 def test_the_file_is_the_shared_one() -> None:
-    # Byte for byte pontive-go's transactions/testdata/decision-vectors.json at pontivehq/pontive-go 1666323.
+    # Byte for byte pontive-go's transactions/testdata/decision-vectors.json at pontivehq/pontive-go 2c7f7af.
     import hashlib
 
     assert hashlib.sha256(FILE.read_bytes()).hexdigest() == (
-        "959d13d89accf1051beb652156c54ea1b662c1b648293eb7dec4deb1833b9075"
+        "65b7956aee82592e70bc35b31ac2a9ae4a860a2fae38965fea6f7641a5d2da17"
     )
     assert set(SHARED["kinds"]) == set(KINDS)
     assert {v["call"] for v in VECTORS} == {"require_and_consume", "require_and_hold", "mcp_tool_call"}
+
+
+def test_the_invalid_request_tool_texts() -> None:
+    # A CallerError's message, and for any other error no refusal names only that the call could not be decided.
+    texts = SHARED["tool_error_texts"]
+    template, words = texts["template"], texts["invalid_request"]
+    caller = CallerError("call again with an invoice_id argument", ValueError("invoice_id: INV-0042' OR 1=1"))
+    assert _refusal_text("pay_invoice", caller, None) == template.format(
+        tool="pay_invoice", why=words["the caller's to fix"].format(message=caller.message)
+    )
+    for err in (ValueError("pontive: secret detail"), RuntimeError("db://user:pass@host"), KeyError("invoice_id")):
+        text = _refusal_text("pay_invoice", err, None)
+        assert text == template.format(tool="pay_invoice", why=words["any other error no refusal names"])
 
 
 @pytest.mark.parametrize("vector", VECTORS, ids=[v["name"] for v in VECTORS])

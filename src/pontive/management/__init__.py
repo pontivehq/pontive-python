@@ -33,7 +33,7 @@ a template by reference in place of its document; an ``effective_at`` that
 would leave a rate series unpriced raises :class:`EffectiveAtBeforeRatesError`.
 """
 
-from ..errors import AuthorizationRefusedError, EntitlementRefusedError
+from ..errors import AuthorizationRefusedError, CallerError, EntitlementRefusedError
 from ._agents import AgentDefiner, AgentLimitSource, QuantityMode, agent_filter_counts, agent_limits_reached
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
@@ -127,6 +127,7 @@ __all__ = [
     "AuthorizationRefusedError",
     "AuthorizationUnavailableError",
     "BadRequestError",
+    "CallerError",
     "ConflictError",
     "ConsumeBusyError",
     "CustomerUnresolvedError",

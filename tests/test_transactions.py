@@ -20,6 +20,7 @@ from pontive import (
     ApprovalRequiredError,
     AuthorizationRefusedError,
     BearerError,
+    CallerError,
     EntitlementRefusedError,
     Principal,
     PrincipalActor,
@@ -425,18 +426,70 @@ def test_the_decision_names_its_call_and_the_api_the_token_was_verified_for(api:
         (None, ValueError),
         (DecisionCall(""), ValueError),
         ({"arguments": {}}, ValueError),
-        (DecisionCall("pay_invoice", {"amount": float("nan")}), ValueError),
+        # Arguments RFC 8785 refuses are as the caller sent them: the caller's to fix.
+        (DecisionCall("pay_invoice", {"amount": float("nan")}), CallerError),
+        (DecisionCall("pay_invoice", {"amount": 10**400}), CallerError),
         (DecisionCall("pay_invoice", {"when": object()}), ValueError),
         ("pay_invoice", TypeError),
     ],
 )
 def test_a_call_that_cannot_be_digested_asks_nothing(api: FakeAuthz, call: Any, kind: type[Exception]) -> None:
     client = api.sync_client()
-    with pytest.raises(kind):
-        pay(client, call=call)
-    with pytest.raises(kind):
-        hold(client, call=call)
+    for decide in (pay, hold):
+        with pytest.raises(kind) as raised:
+            decide(client, call=call)
+        # Only the arguments as sent are the caller's: the server's own mistakes say nothing to it.
+        assert isinstance(raised.value, CallerError) == (kind is CallerError)
+        if isinstance(raised.value, CallerError):
+            assert raised.value.message == (
+                "the call's arguments cannot be canonicalized: a member is named twice, a number is out of range,"
+                " or a string is not UTF-8"
+            )
+            assert raised.value.__cause__ is not None
     assert api.calls == []
+
+
+def test_a_caller_error_answers_its_message_and_never_its_cause() -> None:
+    import pontive.management
+    from pontive.management import decision_response
+
+    assert pontive.management.CallerError is CallerError
+    cause = ValueError("amount: 1e400 is out of range, sent by db://admin:hunter2@db")
+    err = CallerError("call again with an amount of at most 10 digits", cause)
+    assert isinstance(err, ValueError) and err.code == "invalid_request"
+    assert err.message == "call again with an amount of at most 10 digits" and err.__cause__ is cause
+    # Its text says the cause, for the log; its answer never does.
+    assert "hunter2" in str(err)
+    for answered in (err.to_response(), decision_response(err)):
+        assert answered is not None and answered.status == 400
+        assert answered.header("cache-control") == "no-store"
+        assert answered.header("content-type") == "application/json"
+        assert answered.json() == {
+            "error": {"code": "invalid_request", "message": "call again with an amount of at most 10 digits"}
+        }
+    bare = CallerError(cause=cause).to_response().json()
+    assert bare == {"error": {"code": "invalid_request", "message": "The call could not be decided as sent."}}
+    required = TransactionIdRequiredError("pontive: the tool's map gives no transaction id, internal detail")
+    assert required.to_response().json() == {
+        "error": {
+            "code": "transaction_id_required",
+            "message": "The call needs a transaction id, the same on every retry of it.",
+        }
+    }
+    # The server's own mistakes are no CallerError: decision_response leaves them to the framework.
+    assert decision_response(ValueError("pontive: a decision needs its permission")) is None
+
+
+@pytest.mark.parametrize("transaction_id", ["t" * 129, "tab\there", "r\u00e9sum\u00e9", "\x7f"])
+def test_a_transaction_id_out_of_bounds_is_the_caller_s_and_asks_nothing(api: FakeAuthz, transaction_id: str) -> None:
+    client = api.sync_client()
+    for decide in (pay, hold):
+        with pytest.raises(CallerError) as raised:
+            decide(client, transaction_id=transaction_id)
+        assert raised.value.message == "the call's transaction id is not 1 to 128 printable ASCII characters"
+    # 128 printable ASCII characters, a space and a tilde among them, are taken.
+    pay(client, transaction_id=" ~" * 64)
+    assert len(api.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -484,6 +537,19 @@ def test_a_paid_tool_calls_transaction_id() -> None:
         with pytest.raises(TransactionIdRequiredError, match="no idempotency_key argument"):
             tool_transaction_id(None, {"idempotency_key": None}, session, request_id)
     assert IDEMPOTENCY_KEY_ARGUMENT == "idempotency_key"
+    # A key, or a request id, the decision route would refuse is the caller's to fix with a key of its own.
+    asks = (
+        "the call's transaction id is invalid; call again with an idempotency_key argument of 1 to 128 printable"
+        " ASCII characters"
+    )
+    cases: list[tuple[str | None, str | int]] = [("k" * 129, 17), ("cl\u00e9", 17), (None, "r" * 96)]
+    for key, json_rpc_id in cases:
+        with pytest.raises(CallerError) as raised:
+            tool_transaction_id(None, {"idempotency_key": key}, "s81", json_rpc_id)
+        assert raised.value.message == asks
+    assert tool_transaction_id(None, {"idempotency_key": "k" * 128}, "s81", 17) == "k" * 128
+    # The map's is the server's, returned as it is: the decision refuses it if it must.
+    assert tool_transaction_id("m" * 200, args, "s81", 17) == "m" * 200
 
 
 #: A session id as long as agentgateway's, the decision vectors' own.

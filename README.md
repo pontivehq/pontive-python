@@ -555,8 +555,24 @@ async with await client.transactions.require_and_hold(
   the token's organization nor a `customer_id` names who pays.
   `pontive.management.decision_response(err)` is the answer for any of them,
   `422` for a transaction id billing will not replay, `429` for
-  `consume_busy`, `503` when Pontive did not answer and `401` for a token the
-  route did not verify included.
+  `consume_busy`, `503` when Pontive did not answer, `401` for a token the
+  route did not verify, and `400` `invalid_request` for a `CallerError`
+  included.
+- **The caller's own mistakes.** A call its caller can fix raises
+  `pontive.CallerError`, a `ValueError`, and nothing is asked: a
+  `transaction_id` that is not 1 to 128 printable ASCII characters, or
+  arguments RFC 8785 cannot canonicalize, such as a number out of range. Its
+  `message` says what to change, in words the SDK wrote, and its cause what
+  was found, for the log. Any other `ValueError` or `TypeError`, such as a
+  decision without its permission, is the server's own. No answer, HTTP body
+  or MCP tool error, ever carries an error's own text, which may quote what
+  the caller sent or name the server's code: a `CallerError` answers its
+  `message`, and any other error only that the call could not be decided. A
+  function you give `pontive.fastapi.require_and_consume`,
+  `require_and_hold` or a `pontive.mcp.ToolDecision` may raise a
+  `CallerError` to tell the caller what to change; whatever else it raises is
+  logged and answered `400` `invalid_request` "The call could not be decided
+  as sent.", or the tool error `it could not be decided as sent`.
 - **Scopes first.** `scopes=[...]` are tested against the token before
   anything is asked; a missing one is an `InsufficientScopeError`, a
   `BearerError` `403` `insufficient_scope` naming the scopes it lacks.

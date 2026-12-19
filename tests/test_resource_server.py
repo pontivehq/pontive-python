@@ -143,8 +143,11 @@ class TestVerify:
 
     def test_nbf_with_the_same_leeway(self, issuer: MockIssuer) -> None:
         assert make_rs(issuer).verify_token(issuer.access_token(nbf=int(time.time()) + 30)).sub == "user_1"
-        with pytest.raises(BearerError, match="nbf"):
+        with pytest.raises(BearerError, match="the token is not valid yet") as err:
             make_rs(issuer).verify_token(issuer.access_token(nbf=int(time.time()) + 120))
+        # The cause's own words are for the log: the answer names no claim.
+        assert err.value.description == "the token is not valid yet"
+        assert "nbf" in str(err.value.__cause__)
 
     def test_never_accepts_an_id_token(self, issuer: MockIssuer) -> None:
         with pytest.raises(BearerError, match="typ"):
@@ -154,10 +157,35 @@ class TestVerify:
         assert make_rs(issuer).verify_token(issuer.access_token(_typ="application/at+jwt")).sub == "user_1"
 
     def test_requires_exp_and_sub(self, issuer: MockIssuer) -> None:
-        with pytest.raises(BearerError, match="exp"):
-            make_rs(issuer).verify_token(issuer.access_token(exp=None))
-        with pytest.raises(BearerError, match="sub"):
-            make_rs(issuer).verify_token(issuer.access_token(sub=None))
+        for claims in ({"exp": None}, {"sub": None}):
+            with pytest.raises(BearerError) as err:
+                make_rs(issuer).verify_token(issuer.access_token(**claims))
+            assert err.value.description == "the token lacks a required claim"
+            assert next(iter(claims)) in str(err.value.__cause__)
+
+    def test_a_failed_token_is_described_in_stable_words_never_its_error_s_text(self, issuer: MockIssuer) -> None:
+        now = int(time.time())
+        claims = {"iss": ISSUER, "sub": "user_1", "aud": RESOURCE, "exp": now + 60}
+        other = RSAKey.generate_key(2048, parameters={"kid": "k1"}, private=True)
+        cases = {
+            "nope": "the token is not a JWT",
+            "W10.e30.sig": "the token is not a JWT",
+            issuer.hs256_token(): "the token's signing algorithm is not accepted",
+            issuer.access_token(_typ="JWT"): "the token's type is not accepted",
+            issuer.access_token(iss="https://evil.test"): "the token's issuer is not accepted",
+            issuer.access_token(aud="https://other.test"): "the token is not for this audience",
+            issuer.access_token(exp=now - 120): "the token has expired",
+            issuer.access_token(nbf=now + 120): "the token is not valid yet",
+            issuer.access_token(exp=None): "the token lacks a required claim",
+            issuer.access_token(exp="soon"): "the token is not valid",
+            issuer.sign(claims, key=other): "the token's signature does not verify",
+            issuer.sign(claims, kid="k_unknown"): "no key of the issuer matches the token",
+        }
+        for token, description in cases.items():
+            with pytest.raises(BearerError) as err:
+                make_rs(issuer).verify_token(token)
+            assert (err.value.status, err.value.code) == (401, "invalid_token")
+            assert err.value.body() == {"error": "invalid_token", "error_description": description}, token
 
     @pytest.mark.parametrize("token", ["nope", "a.b", "a.b.c.d.e", "e30.e30.", "W10.e30.sig"])
     def test_refuses_what_is_not_a_jws(self, issuer: MockIssuer, token: str) -> None:
@@ -526,6 +554,14 @@ class TestToolScopes:
             "message": "Parse error: the body is not a JSON-RPC message or batch",
         }
 
+    def test_a_parse_error_never_carries_the_decoder_s_words(self, issuer: MockIssuer) -> None:
+        rs = make_rs(issuer, scopes=self.SCOPES)
+        p = rs.verify_token(issuer.access_token(scope="files:read"))
+        with pytest.raises(JSONRPCBodyError) as err:
+            rs.authorize_tool_calls(p, b'{"secret": "hunter2"')
+        assert str(err.value) == "pontive: the MCP request body is not a JSON-RPC message or batch: it is not JSON"
+        assert isinstance(err.value.__cause__, ValueError)
+
     def test_a_message_parsed_already_is_refused(self, issuer: MockIssuer) -> None:
         rs = make_rs(issuer, scopes=self.SCOPES)
         p = rs.verify_token(issuer.access_token(scope="files:read"))
@@ -746,6 +782,19 @@ class TestToolGates:
             rs.authorize_tool(p, "write_file")
         assert err.value.status == 403
 
+    def test_arguments_that_cannot_be_digested_take_no_approval(self, issuer: MockIssuer) -> None:
+        pdp = Pdp(issuer)
+        rs = self.make(issuer)
+        p = rs.verify_token(issuer.access_token(scope="files:write", approval_scopes=["files:write"]))
+        for arguments in ({"size": float("nan")}, {"size": 10**400}):
+            with pytest.raises(BearerError) as err:
+                rs.authorize_tool(p, "write_file", arguments)
+            assert (err.value.status, err.value.code) == (403, "insufficient_permission")
+            # Why is the cause's, for the log.
+            assert err.value.description == 'the arguments of the call to the tool "write_file" cannot be digested'
+            assert isinstance(err.value.__cause__, ValueError)
+        assert pdp.bodies == []
+
     async def test_tool_calls_carry_their_arguments(self, issuer: MockIssuer) -> None:
         pdp = Pdp(issuer)
         rs = self.make(issuer)
@@ -810,6 +859,10 @@ class TestGatesFailClosed:
             rs.verify_token(token, permissions=["invoice:pay"])
         assert err.value.to_response().status == 403
         assert json.loads(err.value.to_response().body) == {"error": {"code": "approval_unavailable"}}
+        # What went wrong is the cause's, for the log: the message, which a tool error may show, never says it.
+        assert err.value.__cause__ is not None
+        for detail in ("bad key", "sys:authz:check", "connection refused", "<html>"):
+            assert detail not in str(err.value)
         with pytest.raises(ApprovalUnavailableError):
             await rs.averify_token(token, permissions=["invoice:pay"])
 
@@ -832,6 +885,7 @@ class TestGatesFailClosed:
         with pytest.raises(BearerError) as err:
             rs.verify_token(issuer.access_token(org_id="org_1", approval_permissions=["p"]), permissions=["p"])
         assert (err.value.status, err.value.code) == (401, "invalid_token")
+        assert err.value.description == "Pontive did not accept the token"
 
     async def test_a_refused_credential_exchange(self, issuer: MockIssuer) -> None:
         from pontive import AuthorizationClient

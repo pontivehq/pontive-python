@@ -76,9 +76,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .approval import ApprovalContext, details_digest
+from .approval import ApprovalContext
 from .authorization import ResourceRef
-from .errors import ApprovalRequiredError, AuthorizationRefusedError, BearerError, EntitlementRefusedError
+from .errors import ApprovalRequiredError, AuthorizationRefusedError, BearerError, CallerError, EntitlementRefusedError
 from .http import AuthRequest, AuthResponse
 from .management import (
     AsyncDecisionHold,
@@ -92,6 +92,7 @@ from .management import (
     RateLimitError,
     decision_response,
 )
+from .management._transactions import _details_digest, undecided_response
 from .resource_server import Principal, ResourceServer
 from .server_auth import ServerAuth, Session, is_page_navigation
 
@@ -273,8 +274,10 @@ class DecisionHTTPException(HTTPException):
     A paid route's refusal as FastAPI's exception (pontive-spec 56 §6.1):
     ``403`` by authorization or for an approval, ``402`` by billing, ``422``
     for a transaction id billing will not replay, ``429`` for
-    ``consume_busy`` after its retries, ``503`` when Pontive did not answer.
-    :func:`add_resource_server`'s handler sends :attr:`response` as it is.
+    ``consume_busy`` after its retries, ``503`` when Pontive did not answer,
+    and ``400`` ``invalid_request`` for a call that cannot be decided as
+    sent. :func:`add_resource_server`'s handler sends :attr:`response` as it
+    is.
     """
 
     def __init__(self, error: Exception, response: AuthResponse) -> None:
@@ -386,28 +389,45 @@ async def _decision_options(
         except (BearerError, ApprovalRequiredError) as err:
             raise BearerHTTPException(err) from None
         request.state.principal = principal
-    options: dict[str, Any] = {
-        "permission": permission,
-        "resource": _arg(resource, request),
-        # None when the call has none: the SDK refuses it, 400 transaction_id_required.
-        "transaction_id": transaction_id(request),
-        "event_type": event_type,
-        "properties": _arg(properties, request),
-        "customer_id": _arg(customer_id, request),
-        "scopes": scopes,
-    }
-    arguments = None
-    if call_arguments is not None:
-        given_arguments = call_arguments(request)
-        arguments = await given_arguments if inspect.isawaitable(given_arguments) else given_arguments
+    try:
+        options: dict[str, Any] = {
+            "permission": permission,
+            "resource": _arg(resource, request),
+            # None when the call has none: the SDK refuses it, 400 transaction_id_required.
+            "transaction_id": transaction_id(request),
+            "event_type": event_type,
+            "properties": _arg(properties, request),
+            "customer_id": _arg(customer_id, request),
+            "scopes": scopes,
+        }
+        arguments = None
+        if call_arguments is not None:
+            given_arguments = call_arguments(request)
+            arguments = await given_arguments if inspect.isawaitable(given_arguments) else given_arguments
+        approval = None
+        if summary is not None or details is not None:
+            digest = None
+            if details is not None:
+                given = details(request)
+                digest = _details_digest(await given if inspect.isawaitable(given) else given)
+            approval = ApprovalContext(summary=_arg(summary, request), details_digest=digest)
+    except Exception as err:
+        raise _undecided(err) from None
+    # A request no route matched has no template: the server's to fix, not the caller's.
     options["call"] = route_call(request, arguments)
-    if summary is not None or details is not None:
-        digest = None
-        if details is not None:
-            given = details(request)
-            digest = details_digest(await given if inspect.isawaitable(given) else given)
-        options["approval"] = ApprovalContext(summary=_arg(summary, request), details_digest=digest)
+    if approval is not None:
+        options["approval"] = approval
     return principal, options
+
+
+def _undecided(err: Exception) -> DecisionHTTPException:
+    """
+    A call the route's functions could not make a decision of: ``400``
+    ``invalid_request`` with the :class:`~pontive.CallerError`'s message, or
+    in the same words whatever else they raised. The error is logged, and its
+    text never answered.
+    """
+    return DecisionHTTPException(err, undecided_response(err))
 
 
 def _refused(err: Exception) -> Exception:
@@ -447,7 +467,10 @@ def require_and_consume(
     or with ``call_arguments`` (it may be async) in their place: a replay of
     the transaction id must repeat them. A refusal is a
     :class:`DecisionHTTPException`, ``422`` for a transaction id billing will
-    not replay.
+    not replay. A function that raises is ``400`` ``invalid_request``: with
+    its message when it raises a :class:`~pontive.CallerError`, so raise one
+    to tell the caller what to change, and otherwise "The call could not be
+    decided as sent.". The error is logged, and no answer carries its text.
     """
 
     async def dependency(request: Request) -> Decision:
@@ -466,9 +489,11 @@ def require_and_consume(
             call_arguments=call_arguments,
         )
         try:
-            decision = await transactions.require_and_consume(
-                principal, feature=feature, quantity=_arg(quantity, request), **options
-            )
+            amount = _arg(quantity, request)
+        except Exception as err:
+            raise _undecided(err) from None
+        try:
+            decision = await transactions.require_and_consume(principal, feature=feature, quantity=amount, **options)
         except Exception as err:
             raise _refused(err) from None
         request.state.decision = decision
@@ -532,9 +557,13 @@ def require_and_hold(
             call_arguments=call_arguments,
         )
         try:
+            held = _arg(lines, request)
+        except Exception as err:
+            raise _undecided(err) from None
+        try:
             hold = await transactions.require_and_hold(
                 principal,
-                lines=_arg(lines, request),
+                lines=held,
                 hold_ttl=hold_ttl,
                 estimate_margin=estimate_margin,
                 **options,
@@ -628,6 +657,7 @@ async def _decision_error_handler(request: Request, exc: Exception) -> Response:
 #: A route's own call to ``client.transactions`` raises these; the handlers answer them as the dependencies do.
 _DECISION_ERRORS: tuple[type[Exception], ...] = (
     DecisionHTTPException,
+    CallerError,
     AuthorizationRefusedError,
     ApprovalRequiredError,
     EntitlementRefusedError,

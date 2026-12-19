@@ -414,6 +414,97 @@ class TestPaidRoutes:
         assert client.post("/invoices/inv_42/pay", json={}).status_code == 401
         assert api.calls == []
 
+    def test_the_call_s_own_faults_are_invalid_request_and_never_an_error_s_text(
+        self, issuer: MockIssuer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from pontive import CallerError, ResourceRef
+        from pontive.fastapi import require_and_consume, require_and_hold
+        from tests.test_transactions import FakeAuthz
+
+        api = FakeAuthz()
+        transactions = api.async_client().transactions
+        rs = ResourceServer(issuer=ISSUER, resource=RESOURCE, **issuer.clients())
+        app = FastAPI()
+        add_resource_server(app, rs)
+
+        def invoice(request: Request) -> ResourceRef:
+            invoice_id = request.query_params.get("invoice_id")
+            if invoice_id is None:
+                raise CallerError("call again with an invoice_id query parameter")
+            if invoice_id == "boom":
+                raise RuntimeError(f"db://admin:hunter2@db.internal: no invoice {invoice_id}")
+            return ResourceRef("invoice", invoice_id)
+
+        def quantity(request: Request) -> int:
+            return int(request.query_params.get("n", "1"))  # "x" raises ValueError, quoting it
+
+        pay = require_and_consume(
+            rs, transactions, permission="invoice_pay", resource=invoice, feature="f", quantity=quantity
+        )
+        hold = require_and_hold(
+            rs,
+            transactions,
+            permission="doc_read",
+            resource={"type": "doc", "id": "d"},
+            lines=lambda request: [{"feature": "f", "quantity": int(request.query_params["n"])}],
+        )
+
+        @app.post("/pay")
+        async def pay_route(decision: Any = Depends(pay)) -> dict[str, Any]:
+            return {}
+
+        @app.post("/hold")
+        async def hold_route(held: Any = Depends(hold)) -> dict[str, Any]:
+            return {}
+
+        client = TestClient(app, base_url=RESOURCE, raise_server_exceptions=False)
+        headers = self.headers(issuer)
+        generic = {"error": {"code": "invalid_request", "message": "The call could not be decided as sent."}}
+        res = client.post("/pay", headers=headers)
+        assert res.status_code == 400 and res.headers["cache-control"] == "no-store"
+        assert res.json() == {
+            "error": {"code": "invalid_request", "message": "call again with an invoice_id query parameter"}
+        }
+        for path in ("/pay?invoice_id=boom", "/pay?invoice_id=i&n=x", "/hold", "/hold?n=x"):
+            res = client.post(path, headers=headers)
+            assert (res.status_code, res.json()) == (400, generic), path
+            assert "hunter2" not in res.text and "x" not in res.json()["error"]["message"]
+        # Logged with its cause, for the server; nothing was asked.
+        assert "hunter2" in caplog.text
+        assert api.calls == []
+
+        # A transaction id the decision route would refuse is the caller's to fix, before anything is asked.
+        for key in ("k" * 129, "r\u00e9sum\u00e9"):
+            # Sent as latin-1 bytes, as a client may: the server reads each byte as a character.
+            sent = [(k.encode(), v.encode("latin-1")) for k, v in {**headers, "idempotency-key": key}.items()]
+            res = client.post("/pay?invoice_id=i", headers=sent)
+            assert res.status_code == 400
+            assert res.json() == {
+                "error": {
+                    "code": "invalid_request",
+                    "message": "the call's transaction id is not 1 to 128 printable ASCII characters",
+                }
+            }
+        assert api.calls == []
+
+    def test_a_transaction_id_required_and_a_refused_token_say_fixed_words(self, issuer: MockIssuer) -> None:
+        from tests.test_transactions import error
+
+        client, api, _transactions = paid_app(issuer)
+        headers = self.headers(issuer)
+        del headers["idempotency-key"]
+        res = client.post("/invoices/inv_42/pay", json={}, headers=headers)
+        assert res.json() == {
+            "error": {
+                "code": "transaction_id_required",
+                "message": "The call needs a transaction id, the same on every retry of it.",
+            }
+        }
+        api.decision = lambda body, n: error(401, "invalid_token")
+        res = client.post("/invoices/inv_42/pay", json={}, headers=self.headers(issuer))
+        assert res.status_code == 401
+        assert res.json() == {"error": "invalid_token", "error_description": "Pontive did not accept the token"}
+
     def test_a_held_route_settles_its_usage_or_releases(self, issuer: MockIssuer) -> None:
         from tests.test_transactions import held, reply
 

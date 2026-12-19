@@ -28,6 +28,7 @@ an approval spent.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
@@ -84,6 +85,8 @@ SYS_API = "sys_api"
 OnApproval = Literal["raise", "exclude", "include"]
 
 T = TypeVar("T")
+
+_logger = logging.getLogger("pontive")
 
 
 @dataclass(frozen=True)
@@ -196,8 +199,21 @@ def _unavailable(err: Exception, action: str) -> ApprovalUnavailableError | None
             return None
     elif not isinstance(err, (PontiveError, httpx.HTTPError)):
         return None
+    return approval_unavailable(err, action)
+
+
+def approval_unavailable(err: Exception, action: str) -> ApprovalUnavailableError:
+    """
+    ``approval_unavailable`` for a gated action Pontive could not be asked
+    about. ``err`` is logged, and is the error's cause: its text is never in
+    the message, which a caller may be shown.
+    """
+    _logger.warning("[pontive] the action check for %s could not be made", action, exc_info=err)
+    status = getattr(err, "status", None)
+    code = getattr(err, "code", None)
+    answered = f" (it answered {status}{' ' + code if isinstance(code, str) and code else ''})" if status else ""
     return ApprovalUnavailableError(
-        f"{action} needs a person's approval, and Pontive could not be asked: {err}", permission=action
+        f"{action} needs a person's approval, and Pontive could not be asked{answered}", permission=action
     )
 
 
