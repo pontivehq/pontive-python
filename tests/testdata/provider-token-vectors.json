@@ -1,0 +1,1613 @@
+{
+  "about": "pontive-spec 62 §6 and §13: a provider token released by token exchange (RFC 8693) at the instance auth domain's token endpoint, the same in every Pontive server SDK (TypeScript providerTokens, Python ProviderTokens, Go providertoken). The SDK finds the token endpoint by discovery, at issuer + '/.well-known/openid-configuration', whose token_endpoint is token_endpoint here. 'clients' are the credentials a vector's client is configured with: the SDK sends client_id in the form and the secret by HTTP Basic, client_id and client_secret each form-urlencoded first (RFC 6749 §2.3.1), so a test decodes the header, base64 then each part form-urldecoded, and compares. Each vector is one get: 'request' the caller's (subject_token or delegation_id, app_id, connection, and scopes, purpose and agent_instance when given), 'form' every field the SDK posts, compared as a set of names and values, no other field allowed; scopes are joined by one space in the order given and 'scope' is left out when none are given. 'answer' is what the token endpoint answers: its status and its body, a JSON value, or a string sent as it is. 'returns' is the release: the token, expires_in (null when the answer has none: the SDK's expiry is then absent), the scopes the token carries (the answer's scope split on spaces) and the connected account. 'throws' is the error: 'interaction_required' is the SDK's InteractionRequiredError with the answer's interaction_reason, interaction_uri (null when absent), missing_scopes ([] when absent) and approval_request_id (null when absent); 'approval_denied' is access_denied with approval_reason approval_denied or approval_expired, the SDK's ApprovalDeniedError (Go: an OAuthError matching approval.ErrDenied or approval.ErrExpired); 'approval_refused' is access_denied with any other approval_reason, a limit that made no request (TypeScript: an ApprovalError with that code; Python: an ApprovalRequiredError with that reason; Go: an OAuthError with ApprovalReason); 'oauth' is any other refusal, carrying the status and the error code, which is 'unknown_error' for a body that is not an OAuth error and 'invalid_response' for a 200 without an access_token. 'tool_error' is the text of the MCP adapters' tool error for an InteractionRequiredError (TypeScript interactionToolError, Python interaction_tool_error, Go InteractionRequiredError.ToolResultText), and 'elicitation_message' the message of the URL-mode elicitation the adapters send with interaction_uri. Neither ever carries the answer's error_description. 'refused' lists requests the SDK refuses before sending anything. 'cache' is the SDK's cache (62 §13), one client per case, in memory: each step is a get at 'at' seconds after the case starts, which 'asks' the token endpoint (answered with 'answer') or not, and returns 'returns', the access token, or throws 'throws'. A release is kept under the key (the subject token's sub and org_id claims, read from its payload unverified for the key alone, or the delegation id; the app; the connection; the scopes asked, as a set) until 60 seconds before its expiry and at most 300 seconds, whichever comes first, a token with no expiry 300 seconds; kept while the clock is before that bound, so at the bound it asks again. A subject token whose payload is not a JSON object with a sub is never kept, nor is any refusal. purpose and agent_instance are not part of the key. No SDK ever logs a token.",
+  "issuer": "https://acme.auth.us.pontive.app",
+  "token_endpoint": "https://acme.auth.us.pontive.app/oauth2/token",
+  "clients": {
+    "agent": {
+      "client_id": "agt_calendar",
+      "client_secret": "agent-secret"
+    },
+    "backend": {
+      "client_id": "sa_mcp_backend",
+      "client_secret": "backend secret/+"
+    }
+  },
+  "vectors": [
+    {
+      "name": "released for the agent's own delegated token, with purpose and agent_instance",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ],
+        "purpose": "Read Ann's calendar to prepare tomorrow's meeting",
+        "agent_instance": "pod-7f3"
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly",
+        "purpose": "Read Ann's calendar to prepare tomorrow's meeting",
+        "agent_instance": "pod-7f3"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "ya29.a0Af-calendar",
+          "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+          "token_type": "Bearer",
+          "expires_in": 3412,
+          "scope": "openid email profile https://www.googleapis.com/auth/calendar.readonly",
+          "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz"
+        }
+      },
+      "returns": {
+        "access_token": "ya29.a0Af-calendar",
+        "expires_in": 3412,
+        "scopes": [
+          "openid",
+          "email",
+          "profile",
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ],
+        "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz"
+      }
+    },
+    {
+      "name": "released for a delegation grant id, no scope named, a token that never expires",
+      "client": "agent",
+      "request": {
+        "delegation_id": "dlg_01jfk5q8r9s0t1u2v3w4x5y6z7",
+        "app_id": "app_cal",
+        "connection": "slack"
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "slack",
+        "subject_token": "dlg_01jfk5q8r9s0t1u2v3w4x5y6z7",
+        "subject_token_type": "urn:pontive:params:oauth:token-type:delegation-grant"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "xoxp-slack-token",
+          "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+          "token_type": "Bearer",
+          "scope": "chat:write channels:read",
+          "connected_account_id": "cac_01jfk6slack0000000000000000"
+        }
+      },
+      "returns": {
+        "access_token": "xoxp-slack-token",
+        "expires_in": null,
+        "scopes": [
+          "chat:write",
+          "channels:read"
+        ],
+        "connected_account_id": "cac_01jfk6slack0000000000000000"
+      }
+    },
+    {
+      "name": "released to an API's backend for its caller's user token, several scopes in one scope parameter",
+      "client": "backend",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly",
+          "https://www.googleapis.com/auth/calendar.events"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "sa_mcp_backend",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "ya29.a0Af-backend",
+          "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+          "token_type": "Bearer",
+          "expires_in": 1800,
+          "scope": "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events",
+          "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz"
+        }
+      },
+      "returns": {
+        "access_token": "ya29.a0Af-backend",
+        "expires_in": 1800,
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly",
+          "https://www.googleapis.com/auth/calendar.events"
+        ],
+        "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz"
+      }
+    },
+    {
+      "name": "interaction_required: the user has not connected the account",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "interaction_required",
+          "error_description": "the user has not connected an account on this connection",
+          "interaction_reason": "account_not_connected",
+          "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl"
+        }
+      },
+      "throws": {
+        "type": "interaction_required",
+        "status": 400,
+        "error": "interaction_required",
+        "reason": "account_not_connected",
+        "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl",
+        "missing_scopes": [],
+        "approval_request_id": null,
+        "tool_error": "The user has not connected their google account. Ask them to open https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl to connect it, then call the tool again.",
+        "elicitation_message": "This call needs your google account. Open the page to connect it."
+      }
+    },
+    {
+      "name": "interaction_required: the account must be connected again",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "interaction_required",
+          "error_description": "the provider refused to refresh the token",
+          "interaction_reason": "reconnect_required",
+          "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl"
+        }
+      },
+      "throws": {
+        "type": "interaction_required",
+        "status": 400,
+        "error": "interaction_required",
+        "reason": "reconnect_required",
+        "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl",
+        "missing_scopes": [],
+        "approval_request_id": null,
+        "tool_error": "The user's google account must be connected again. Ask them to open https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl to reconnect it, then call the tool again.",
+        "elicitation_message": "This call needs your google account connected again. Open the page to reconnect it."
+      }
+    },
+    {
+      "name": "interaction_required: scopes the user has not granted",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "interaction_required",
+          "error_description": "the user has not granted every scope this call needs",
+          "interaction_reason": "insufficient_granted_scopes",
+          "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl",
+          "missing_scopes": [
+            "https://www.googleapis.com/auth/calendar.readonly",
+            "https://www.googleapis.com/auth/calendar.events"
+          ]
+        }
+      },
+      "throws": {
+        "type": "interaction_required",
+        "status": 400,
+        "error": "interaction_required",
+        "reason": "insufficient_granted_scopes",
+        "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl",
+        "missing_scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly",
+          "https://www.googleapis.com/auth/calendar.events"
+        ],
+        "approval_request_id": null,
+        "tool_error": "The user has not granted every google scope this call needs (https://www.googleapis.com/auth/calendar.readonly, https://www.googleapis.com/auth/calendar.events). Ask them to open https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl to grant them, then call the tool again.",
+        "elicitation_message": "This call needs more access to your google account. Open the page to grant it."
+      }
+    },
+    {
+      "name": "interaction_required: a person must approve the release",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "interaction_required",
+          "error_description": "the release needs a person's approval",
+          "interaction_reason": "approval_required",
+          "interaction_uri": "https://acme.auth.us.pontive.app/approve?approval_request=apr_01jfk4a7b2c3d4e5f6g7h8j9k0",
+          "approval_request_id": "apr_01jfk4a7b2c3d4e5f6g7h8j9k0"
+        }
+      },
+      "throws": {
+        "type": "interaction_required",
+        "status": 400,
+        "error": "interaction_required",
+        "reason": "approval_required",
+        "interaction_uri": "https://acme.auth.us.pontive.app/approve?approval_request=apr_01jfk4a7b2c3d4e5f6g7h8j9k0",
+        "missing_scopes": [],
+        "approval_request_id": "apr_01jfk4a7b2c3d4e5f6g7h8j9k0",
+        "tool_error": "Releasing the user's google token needs a person's approval. Open https://acme.auth.us.pontive.app/approve?approval_request=apr_01jfk4a7b2c3d4e5f6g7h8j9k0 to review it, then call the tool again.",
+        "elicitation_message": "This call needs a person's approval before your google account is used. Open the page to review it."
+      }
+    },
+    {
+      "name": "interaction_required with no link: the connection declares no connect scopes",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "github",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "github",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "interaction_required",
+          "error_description": "the user has not connected an account on this connection",
+          "interaction_reason": "account_not_connected"
+        }
+      },
+      "throws": {
+        "type": "interaction_required",
+        "status": 400,
+        "error": "interaction_required",
+        "reason": "account_not_connected",
+        "interaction_uri": null,
+        "missing_scopes": [],
+        "approval_request_id": null,
+        "tool_error": "The user has not connected their github account. Ask them to sign in to the app with github, then call the tool again."
+      }
+    },
+    {
+      "name": "interaction_required for a reason this SDK does not know",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "interaction_required",
+          "error_description": "a reason added after this SDK",
+          "interaction_reason": "something_new",
+          "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl"
+        }
+      },
+      "throws": {
+        "type": "interaction_required",
+        "status": 400,
+        "error": "interaction_required",
+        "reason": "something_new",
+        "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl",
+        "missing_scopes": [],
+        "approval_request_id": null,
+        "tool_error": "The user must act before this call can use their google account (something_new). Ask them to open https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl, then call the tool again.",
+        "elicitation_message": "This call needs you to act before it can use your google account. Open the page to continue."
+      }
+    },
+    {
+      "name": "access_denied: the approver denied the release",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "access_denied",
+          "error_description": "the release was not approved",
+          "approval_reason": "approval_denied",
+          "approval_request_id": "apr_01jfk4a7b2c3d4e5f6g7h8j9k0"
+        }
+      },
+      "throws": {
+        "type": "approval_denied",
+        "status": 400,
+        "error": "access_denied",
+        "approval_reason": "approval_denied",
+        "approval_request_id": "apr_01jfk4a7b2c3d4e5f6g7h8j9k0"
+      }
+    },
+    {
+      "name": "access_denied: the approval expired",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "access_denied",
+          "error_description": "the release was not approved",
+          "approval_reason": "approval_expired",
+          "approval_request_id": "apr_01jfk4a7b2c3d4e5f6g7h8j9k0"
+        }
+      },
+      "throws": {
+        "type": "approval_denied",
+        "status": 400,
+        "error": "access_denied",
+        "approval_reason": "approval_expired",
+        "approval_request_id": "apr_01jfk4a7b2c3d4e5f6g7h8j9k0"
+      }
+    },
+    {
+      "name": "access_denied: the approval queue is full, no request made",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "access_denied",
+          "error_description": "the release was not approved",
+          "approval_reason": "approval_queue_full"
+        }
+      },
+      "throws": {
+        "type": "approval_refused",
+        "status": 400,
+        "error": "access_denied",
+        "approval_reason": "approval_queue_full",
+        "approval_request_id": null
+      }
+    },
+    {
+      "name": "access_denied: approval requests are rate limited, no request made",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "access_denied",
+          "error_description": "the release was not approved",
+          "approval_reason": "approval_rate_limited"
+        }
+      },
+      "throws": {
+        "type": "approval_refused",
+        "status": 400,
+        "error": "access_denied",
+        "approval_reason": "approval_rate_limited",
+        "approval_request_id": null
+      }
+    },
+    {
+      "name": "access_denied: the plan's approval requests are used up, no request made",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "access_denied",
+          "error_description": "the release was not approved",
+          "approval_reason": "approval_limit_reached"
+        }
+      },
+      "throws": {
+        "type": "approval_refused",
+        "status": 400,
+        "error": "access_denied",
+        "approval_reason": "approval_limit_reached",
+        "approval_request_id": null
+      }
+    },
+    {
+      "name": "access_denied with no approval_reason is an OAuth error",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "access_denied",
+          "error_description": "denied"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 400,
+        "error": "access_denied"
+      }
+    },
+    {
+      "name": "invalid_grant: no live delegation",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "invalid_grant",
+          "error_description": "the subject proves no live delegation"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 400,
+        "error": "invalid_grant"
+      }
+    },
+    {
+      "name": "unauthorized_client: no ceiling entry, or an unknown app or connection",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "unauthorized_client",
+          "error_description": "the client may not be released this connection's tokens"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 400,
+        "error": "unauthorized_client"
+      }
+    },
+    {
+      "name": "invalid_scope: a scope outside the allowance",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "invalid_scope",
+          "error_description": "a scope is outside the allowance"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 400,
+        "error": "invalid_scope"
+      }
+    },
+    {
+      "name": "invalid_request",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 400,
+        "body": {
+          "error": "invalid_request",
+          "error_description": "resource is not taken by this profile"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 400,
+        "error": "invalid_request"
+      }
+    },
+    {
+      "name": "invalid_client: client authentication failed",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 401,
+        "body": {
+          "error": "invalid_client",
+          "error_description": "client authentication failed"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 401,
+        "error": "invalid_client"
+      }
+    },
+    {
+      "name": "temporarily_unavailable: the provider could not refresh the token",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 503,
+        "body": {
+          "error": "temporarily_unavailable",
+          "error_description": "the provider could not be reached"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 503,
+        "error": "temporarily_unavailable"
+      }
+    },
+    {
+      "name": "server_error",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 500,
+        "body": {
+          "error": "server_error"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 500,
+        "error": "server_error"
+      }
+    },
+    {
+      "name": "an answer that is not JSON",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 502,
+        "body": "<html>bad gateway</html>"
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 502,
+        "error": "unknown_error"
+      }
+    },
+    {
+      "name": "a 200 without an access_token",
+      "client": "agent",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "app_id": "app_cal",
+        "connection": "google",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ]
+      },
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "agt_calendar",
+        "requested_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+        "app_id": "app_cal",
+        "connection": "google",
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly"
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "token_type": "Bearer",
+          "scope": "https://www.googleapis.com/auth/calendar.readonly"
+        }
+      },
+      "throws": {
+        "type": "oauth",
+        "status": 200,
+        "error": "invalid_response"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "no app_id",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+        "connection": "google"
+      }
+    },
+    {
+      "name": "no connection",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+        "app_id": "app_cal"
+      }
+    },
+    {
+      "name": "neither a subject token nor a delegation id",
+      "request": {
+        "app_id": "app_cal",
+        "connection": "google"
+      }
+    },
+    {
+      "name": "both a subject token and a delegation id",
+      "request": {
+        "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+        "delegation_id": "dlg_1",
+        "app_id": "app_cal",
+        "connection": "google"
+      }
+    }
+  ],
+  "cache": [
+    {
+      "name": "kept at most 5 minutes",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-1",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-1"
+        },
+        {
+          "at": 299,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-1"
+        },
+        {
+          "at": 300,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-2",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-2"
+        }
+      ]
+    },
+    {
+      "name": "kept until 60 seconds before expiry, when that comes first",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-1",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 120
+            }
+          },
+          "returns": "tok-1"
+        },
+        {
+          "at": 59,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-1"
+        },
+        {
+          "at": 60,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-2",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 120
+            }
+          },
+          "returns": "tok-2"
+        }
+      ]
+    },
+    {
+      "name": "a token that never expires is kept 5 minutes",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-1",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz"
+            }
+          },
+          "returns": "tok-1"
+        },
+        {
+          "at": 299,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-1"
+        },
+        {
+          "at": 300,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-2",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz"
+            }
+          },
+          "returns": "tok-2"
+        }
+      ]
+    },
+    {
+      "name": "a token expiring within 60 seconds is not kept",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-1",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 60
+            }
+          },
+          "returns": "tok-1"
+        },
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-2",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 45
+            }
+          },
+          "returns": "tok-2"
+        }
+      ]
+    },
+    {
+      "name": "keyed by the user and organization the subject names, the app, the connection and the scopes",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-ann-acme",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-ann-acme"
+        },
+        {
+          "at": 1,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ],
+            "purpose": "another purpose",
+            "agent_instance": "pod-2"
+          },
+          "asks": false,
+          "returns": "tok-ann-acme"
+        },
+        {
+          "at": 2,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly",
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-ann-acme"
+        },
+        {
+          "at": 3,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2dsb2JleCIsImF1ZCI6Imh0dHBzOi8vbWNwLmFjbWUuY29tL21jcCIsImV4cCI6NDEwMjQ0NDgwMH0.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-ann-globex",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-ann-globex"
+        },
+        {
+          "at": 4,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwiYXVkIjoiaHR0cHM6Ly9tY3AuYWNtZS5jb20vbWNwIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-ann-none",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-ann-none"
+        },
+        {
+          "at": 5,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYm9iIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhdWQiOiJodHRwczovL21jcC5hY21lLmNvbS9tY3AiLCJleHAiOjQxMDI0NDQ4MDB9.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-bob",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-bob"
+        },
+        {
+          "at": 6,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_crm",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-crm",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-crm"
+        },
+        {
+          "at": 7,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google-work",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-work",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-work"
+        },
+        {
+          "at": 8,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.events",
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-two",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-two"
+        },
+        {
+          "at": 9,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly",
+              "https://www.googleapis.com/auth/calendar.events"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-two"
+        },
+        {
+          "at": 10,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google"
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-none",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-none"
+        },
+        {
+          "at": 11,
+          "request": {
+            "delegation_id": "dlg_01jfk5q8r9s0t1u2v3w4x5y6z7",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-dlg",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-dlg"
+        },
+        {
+          "at": 12,
+          "request": {
+            "delegation_id": "dlg_01jfk5q8r9s0t1u2v3w4x5y6z7",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-dlg"
+        },
+        {
+          "at": 13,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-ann-acme"
+        }
+      ]
+    },
+    {
+      "name": "a subject token whose claims cannot be read is never kept",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "not-a-jwt",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-1",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-1"
+        },
+        {
+          "at": 1,
+          "request": {
+            "subject_token": "not-a-jwt",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-2",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-2"
+        }
+      ]
+    },
+    {
+      "name": "a refusal is not kept",
+      "steps": [
+        {
+          "at": 0,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 400,
+            "body": {
+              "error": "interaction_required",
+              "interaction_reason": "account_not_connected",
+              "interaction_uri": "https://acme.auth.us.pontive.app/connect?request=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyX2FubiJ9.c2lnbmF0dXJl"
+            }
+          },
+          "throws": "interaction_required"
+        },
+        {
+          "at": 1,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": true,
+          "answer": {
+            "status": 200,
+            "body": {
+              "access_token": "tok-1",
+              "issued_token_type": "urn:pontive:params:oauth:token-type:provider-access-token",
+              "token_type": "Bearer",
+              "scope": "https://www.googleapis.com/auth/calendar.readonly",
+              "connected_account_id": "cac_01jfk3m8x2v7q9w4t6y0r5n1hz",
+              "expires_in": 3600
+            }
+          },
+          "returns": "tok-1"
+        },
+        {
+          "at": 2,
+          "request": {
+            "subject_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIiwidHlwIjoiYXQrand0In0.eyJpc3MiOiJodHRwczovL2FjbWUuYXV0aC51cy5wb250aXZlLmFwcCIsInN1YiI6InVzZXJfYW5uIiwib3JnX2lkIjoib3JnX2FjbWUiLCJhY3QiOnsic3ViIjoiYWd0X2NhbGVuZGFyIn0sImF1ZCI6Imh0dHBzOi8vYXBpLmFjbWUuY29tIiwiZXhwIjo0MTAyNDQ0ODAwfQ.c2lnbmF0dXJl",
+            "app_id": "app_cal",
+            "connection": "google",
+            "scopes": [
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ]
+          },
+          "asks": false,
+          "returns": "tok-1"
+        }
+      ]
+    }
+  ]
+}

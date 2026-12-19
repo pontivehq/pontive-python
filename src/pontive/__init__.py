@@ -6,6 +6,9 @@ Pontive SDK for Python.
 - :class:`AuthorizationClient`: permission checks and listings for a verified principal.
 - Agent approvals (pontive-spec 51): :class:`ApprovalRequiredError`, :class:`ApprovalContext`,
   :func:`details_digest`, and :class:`CibaClient` for an agent asking a person first.
+- :class:`ProviderTokens`: a user's provider token (Google, Slack, …) released to an agent acting for them, or
+  to an API's backend, by token exchange (pontive-spec 62), with :class:`InteractionRequiredError` when the
+  user must connect, reconnect, grant a scope or have the release approved first.
 - :class:`Pontive` and :class:`AsyncPontive`: the management API client (``pontive.management``), with
   ``client.transactions.require_and_consume`` and ``require_and_hold`` for a paid call (pontive-spec 56),
   which sends :func:`call_digest` of the call it pays for.
@@ -24,6 +27,7 @@ from .approval import ApprovalContext, call_digest, canonical_json, details_dige
 from .authorization import AccessibleResourcePage, AuthorizationClient, CheckDecision, CheckItem, ResourceRef
 from .ciba import ApprovalToken, BackchannelAuthorization, CibaClient
 from .errors import (
+    ApprovalDeniedError,
     ApprovalRequest,
     ApprovalRequiredError,
     ApprovalUnavailableError,
@@ -34,6 +38,7 @@ from .errors import (
     ConfigurationError,
     EntitlementRefusedError,
     InsufficientScopeError,
+    InteractionRequiredError,
     JSONRPCBodyError,
     ListingTooLargeError,
     MeteredCallRefusedError,
@@ -51,6 +56,7 @@ from .organization import (
     switch_organization_path,
 )
 from .platform import AsyncPlatform, Platform
+from .provider_tokens import PROVIDER_ACCESS_TOKEN_TYPE, ProviderToken, ProviderTokens
 from .resource_server import (
     ApiScope,
     ApiScopeTool,
@@ -78,6 +84,7 @@ __all__ = [
     "ACCESS_COOKIE",
     "ORGANIZATION_ERROR_PARAM",
     "PONTIVE_ENV",
+    "PROVIDER_ACCESS_TOKEN_TYPE",
     "SESSION_HINT_COOKIE",
     "SWITCH_ORGANIZATION_ROUTE",
     "AccessibleResourcePage",
@@ -85,6 +92,7 @@ __all__ = [
     "ApiScope",
     "ApiScopeTool",
     "ApprovalContext",
+    "ApprovalDeniedError",
     "ApprovalRequest",
     "ApprovalRequiredError",
     "ApprovalToken",
@@ -106,6 +114,7 @@ __all__ = [
     "ConfigurationError",
     "EntitlementRefusedError",
     "InsufficientScopeError",
+    "InteractionRequiredError",
     "JSONRPCBodyError",
     "ListingTooLargeError",
     "ManagementCredential",
@@ -119,6 +128,8 @@ __all__ = [
     "PrincipalActor",
     "PrincipalKind",
     "ProviderProps",
+    "ProviderToken",
+    "ProviderTokens",
     "RefreshOutcome",
     "ResourceRef",
     "ResourceServer",

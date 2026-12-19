@@ -18,6 +18,11 @@ Authentication (CIBA) Core 1.0, poll mode, as Pontive serves it
     )
     # token.access_token: a delegated token; the API's action check spends the approval.
 
+A provider token's release (pontive-spec 62 §8.3) is asked for by its
+connection instead: ``app_id="app_…", connection="google"``, with no
+``resource`` and no ``details_digest``; the exchange that releases the token
+spends the approval (:class:`~pontive.ProviderTokens`).
+
 ``request_approval`` posts to ``/oauth2/bc-authorize`` and then polls the token
 endpoint with ``grant_type=urn:openid:params:grant-type:ciba``, waiting the
 interval and five seconds more after each ``slow_down``, until the person
@@ -121,24 +126,43 @@ def _action_detail(
     resource: ResourceRef | None,
     api_scope: str | None,
     tool: str | None,
+    app_id: str | None,
+    connection: str | None,
     summary: str | None,
     details_digest: str | None,
 ) -> dict[str, Any]:
-    if (permission is None) == (api_scope is None):
-        raise ValueError("ciba: name the action by permission (with resource) or by api_scope, not both")
+    named = sum(1 for v in (permission, api_scope, connection) if v is not None)
+    if named != 1:
+        raise ValueError(
+            "ciba: name the action by permission (with resource), by api_scope, or by connection (with app_id),"
+            " one of them"
+        )
     detail: dict[str, Any] = {"type": AUTHORIZATION_DETAILS_TYPE}
     if permission is not None:
         if resource is None:
             raise ValueError("ciba: a permission action needs its resource")
         detail["action"] = {"type": "permission", "resource_type": resource.type, "permission": permission}
         detail["resource"] = {"type": resource.type, "id": resource.id}
-    else:
+    elif api_scope is not None:
         if resource is not None:
             raise ValueError("ciba: a scope action has no resource")
         action: dict[str, Any] = {"type": "scope", "scope": api_scope}
         if tool:
             action["tool"] = tool
         detail["action"] = action
+    else:
+        # A provider token's release (pontive-spec 62 §8.3): no resource, no details digest.
+        if not app_id or not connection:
+            raise ValueError("ciba: a connection action names its app_id and its connection")
+        if resource is not None:
+            raise ValueError("ciba: a connection action has no resource")
+        if details_digest:
+            raise ValueError("ciba: a connection action has no details_digest")
+        if tool:
+            raise ValueError("ciba: a connection action has no tool")
+        detail["action"] = {"type": "connection", "app_id": app_id, "connection": connection}
+    if app_id is not None and connection is None:
+        raise ValueError("ciba: app_id names a connection action's app: pass connection too")
     if summary:
         detail["summary"] = summary
     if details_digest:
@@ -282,6 +306,8 @@ class CibaClient:
         resource: ResourceRef | None,
         api_scope: str | None,
         tool: str | None,
+        app_id: str | None,
+        connection: str | None,
         summary: str | None,
         details_digest: str | None,
         binding_message: str | None,
@@ -301,6 +327,8 @@ class CibaClient:
             resource=resource,
             api_scope=api_scope,
             tool=tool,
+            app_id=app_id,
+            connection=connection,
             summary=summary,
             details_digest=details_digest,
         )
@@ -335,6 +363,8 @@ class CibaClient:
         resource: ResourceRef | None = None,
         api_scope: str | None = None,
         tool: str | None = None,
+        app_id: str | None = None,
+        connection: str | None = None,
         summary: str | None = None,
         details_digest: str | None = None,
         binding_message: str | None = None,
@@ -344,8 +374,12 @@ class CibaClient:
     ) -> BackchannelAuthorization:
         """
         ``POST /oauth2/bc-authorize``: asks for one action, named by
-        ``permission`` on ``resource``, or by ``api_scope`` (and ``tool``) of
-        the API ``audience`` names. The user is ``login_hint`` (``user_…``,
+        ``permission`` on ``resource``, by ``api_scope`` (and ``tool``) of
+        the API ``audience`` names, or by ``connection`` of the app
+        ``app_id``: the release of the user's provider token for that
+        connection (pontive-spec 62 §8.3), which takes no ``resource`` and no
+        ``details_digest`` and is spent by the token exchange that releases
+        it, not by the token this request issues. The user is ``login_hint`` (``user_…``,
         with a live delegation to this agent in ``organization_id``) or
         ``login_hint_token`` (an access token of theirs). ``binding_message``
         (at most 64 characters) is shown with the summary; ``requested_expiry``
@@ -362,6 +396,8 @@ class CibaClient:
             resource=resource,
             api_scope=api_scope,
             tool=tool,
+            app_id=app_id,
+            connection=connection,
             summary=summary,
             details_digest=details_digest,
             binding_message=binding_message,
@@ -402,6 +438,8 @@ class CibaClient:
         resource: ResourceRef | None = None,
         api_scope: str | None = None,
         tool: str | None = None,
+        app_id: str | None = None,
+        connection: str | None = None,
         summary: str | None = None,
         details_digest: str | None = None,
         binding_message: str | None = None,
@@ -418,6 +456,8 @@ class CibaClient:
             resource=resource,
             api_scope=api_scope,
             tool=tool,
+            app_id=app_id,
+            connection=connection,
             summary=summary,
             details_digest=details_digest,
             binding_message=binding_message,
@@ -459,6 +499,8 @@ class CibaClient:
         resource: ResourceRef | None = None,
         api_scope: str | None = None,
         tool: str | None = None,
+        app_id: str | None = None,
+        connection: str | None = None,
         summary: str | None = None,
         details_digest: str | None = None,
         binding_message: str | None = None,
@@ -475,6 +517,8 @@ class CibaClient:
             resource=resource,
             api_scope=api_scope,
             tool=tool,
+            app_id=app_id,
+            connection=connection,
             summary=summary,
             details_digest=details_digest,
             binding_message=binding_message,
@@ -510,6 +554,8 @@ class CibaClient:
         resource: ResourceRef | None = None,
         api_scope: str | None = None,
         tool: str | None = None,
+        app_id: str | None = None,
+        connection: str | None = None,
         summary: str | None = None,
         details_digest: str | None = None,
         binding_message: str | None = None,
@@ -526,6 +572,8 @@ class CibaClient:
             resource=resource,
             api_scope=api_scope,
             tool=tool,
+            app_id=app_id,
+            connection=connection,
             summary=summary,
             details_digest=details_digest,
             binding_message=binding_message,

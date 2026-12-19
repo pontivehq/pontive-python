@@ -140,6 +140,57 @@ class TestStart:
         with pytest.raises(ValueError, match="ciba"):
             ciba(issuer).start(**{**ASK, **change})
 
+    @pytest.mark.parametrize("mode", ["sync", "async"])
+    async def test_a_connection_action(self, issuer: MockIssuer, mode: str) -> None:
+        # A provider token's release (pontive-spec 62 §8.3): no resource, no details digest; the token is still named.
+        server = Server(issuer)
+        ask: dict[str, Any] = {
+            "audience": "https://api.acme.test",
+            "login_hint": "user_1",
+            "organization_id": "org_1",
+            "app_id": "app_cal",
+            "connection": "google",
+            "summary": "Read Ann's calendar to prepare tomorrow's meeting",
+            "scopes": ["calendar:read"],
+        }
+        if mode == "sync":
+            ciba(issuer).start(**ask)
+        else:
+            await ciba(issuer).astart(**ask)
+        form = form_of(server.started[0])
+        assert json.loads(form.pop("authorization_details")) == [
+            {
+                "type": "pontive_action",
+                "action": {"type": "connection", "app_id": "app_cal", "connection": "google"},
+                "summary": "Read Ann's calendar to prepare tomorrow's meeting",
+            }
+        ]
+        assert form["resource"] == "https://api.acme.test" and form["scope"] == "calendar:read"
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"resource": ResourceRef("invoice", "res_inv42")},
+            {"details_digest": "sha256:" + "0" * 64},
+            {"tool": "rm"},
+            {"app_id": None},
+            {"app_id": ""},
+            {"connection": None},
+            {"permission": "invoice_pay"},
+            {"api_scope": "files:write"},
+        ],
+    )
+    def test_refuses_a_malformed_connection_action(self, issuer: MockIssuer, change: dict[str, Any]) -> None:
+        server = Server(issuer)
+        ask = {"audience": "https://api.acme.test", "login_hint": "user_1", "app_id": "app_cal", "connection": "google"}
+        with pytest.raises(ValueError, match="ciba"):
+            ciba(issuer).start(**{**ask, **change})
+        assert server.started == []
+
+    def test_app_id_alone_names_no_action(self, issuer: MockIssuer) -> None:
+        with pytest.raises(ValueError, match="app_id"):
+            ciba(issuer).start(**{**ASK, "app_id": "app_cal"})
+
     def test_configuration_and_refusals(self, issuer: MockIssuer) -> None:
         with pytest.raises(ConfigurationError):
             CibaClient(issuer=ISSUER, client_id="agt_1")

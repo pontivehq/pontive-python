@@ -78,6 +78,27 @@ approval is required it asks a client that declared URL-mode elicitation to
 open the approval page (``elicitation/create``, ``mode: "url"``), then checks
 once more. Otherwise the tool's result is an error naming the approval URL,
 and the caller retries the tool once approved.
+
+**Provider tokens** (pontive-spec 62 §9). A tool that needs the user's
+Google or Slack token gets it from :class:`~pontive.ProviderTokens`, with the
+token its call came with. When the user must act first (connect the account,
+connect it again, grant a scope, or have the release approved), the token
+endpoint answers ``interaction_required`` with a link, raised as
+:class:`~pontive.InteractionRequiredError`. :func:`elicit_interaction` asks a
+client that declared URL-mode elicitation to open the link, then runs the
+tool once more; otherwise the tool's result is an error naming the link
+(:func:`interaction_tool_error`)::
+
+    tokens = ProviderTokens(issuer=ISSUER, client_id="sa_…", client_secret=SECRET)  # the API's backend
+
+    @server.tool()
+    @elicit_interaction
+    async def next_meeting(ctx: Context) -> str:
+        principal = await require_tool(rs, ctx, "next_meeting")
+        google = await tokens.aget(subject_token=principal.token, app_id="app_…", connection="google")
+        ...
+
+The MCP client never sees the provider token: it stays on this server.
 """
 
 from __future__ import annotations
@@ -89,6 +110,7 @@ import inspect
 import logging
 import math
 import typing
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeAlias, TypeVar
@@ -107,6 +129,7 @@ from .errors import (
     BearerError,
     CallerError,
     EntitlementRefusedError,
+    InteractionRequiredError,
     TransactionIdRequiredError,
 )
 from .management import (
@@ -135,6 +158,8 @@ __all__ = [
     "ToolDecisions",
     "auth_settings",
     "current_principal",
+    "elicit_interaction",
+    "interaction_tool_error",
     "report_usage",
     "require_tool",
 ]
@@ -219,7 +244,10 @@ def _tool_error(message: str) -> Exception:
 
 def _url_elicitation(ctx: Any) -> Any:
     """The session, when the client declared URL-mode elicitation and the SDK can send it; else None."""
-    session = getattr(ctx, "session", None)
+    try:
+        session = getattr(ctx, "session", None)
+    except ValueError:  # the MCP SDK's Context outside a request
+        return None
     if session is None or not callable(getattr(session, "elicit_url", None)):
         return None
     capabilities = getattr(session, "client_capabilities", None)
@@ -286,22 +314,136 @@ async def require_tool(
     principal = current_principal()
     if principal is None:
         raise _tool_error("No verified caller: the server needs pontive.mcp.TokenVerifier.")
+    gate = _gate_key(principal, name, arguments)
+    passed = _PASSED.get()
+    if gate is not None and passed is not None and gate in passed:
+        # The same call, run again by elicit_interaction: let through once already, never asked twice.
+        return principal
     try:
         await rs.aauthorize_tool(principal, name, arguments)
-        return principal
     except BearerError as err:
         raise _tool_error(err.description) from None
     except ApprovalRequiredError as err:
         first = err
+    else:
+        return _let_through(principal, gate, passed)
     if await _elicit(ctx, first):
         try:
             await rs.aauthorize_tool(principal, name, arguments, approval_request_id=first.request_id)
-            return principal
+            return _let_through(principal, gate, passed)
         except BearerError as err:
             raise _tool_error(err.description) from None
         except ApprovalRequiredError as again:
             first = again
     raise _tool_error(_approval_text(first)) from None
+
+
+# --- provider tokens (pontive-spec 62 §9) -------------------------------------------------
+
+#: The gates require_tool let a call through, within one elicit_interaction call, so its rerun is not gated again.
+_PASSED: contextvars.ContextVar[set[tuple[str, str, str]] | None] = contextvars.ContextVar(
+    "pontive_passed_gates", default=None
+)
+
+
+def _gate_key(principal: Principal, name: str, arguments: Mapping[str, Any] | None) -> tuple[str, str, str] | None:
+    digest = _digest(arguments or {})
+    return (principal.sub or "", name, digest) if digest is not None else None
+
+
+def _let_through(
+    principal: Principal, gate: tuple[str, str, str] | None, passed: set[tuple[str, str, str]] | None
+) -> Principal:
+    if gate is not None and passed is not None:
+        passed.add(gate)
+    return principal
+
+
+def interaction_tool_error(err: InteractionRequiredError) -> Exception:
+    """
+    The MCP SDK's ``ToolError`` for a provider token the user must act on
+    (pontive-spec 62 §9), to raise from a tool that handles
+    :class:`~pontive.InteractionRequiredError` itself: which account, what the
+    user must do and the link, for the model to tell the user. Never the
+    token endpoint's own words.
+    """
+    return _tool_error(err.tool_error_text())
+
+
+async def _elicit_interaction(ctx: Any, err: InteractionRequiredError) -> bool:
+    """Asks the client to open the interaction's link; True once it accepted."""
+    session = _url_elicitation(ctx)
+    if session is None or not err.interaction_uri:
+        return False
+    try:
+        result = await session.elicit_url(
+            message=err.elicitation_message(),
+            url=err.interaction_uri,
+            elicitation_id=err.approval_request_id or str(uuid.uuid4()),
+            related_request_id=getattr(ctx, "request_id", None),
+        )
+    except Exception:
+        # No back channel, or the client failed: fall back to the tool error.
+        return False
+    return getattr(result, "action", None) == "accept"
+
+
+def elicit_interaction(fn: F) -> F:
+    """
+    A decorator for a tool that gets a user's provider token
+    (:class:`~pontive.ProviderTokens`, pontive-spec 62 §9), under
+    ``@server.tool()``. When the tool raises
+    :class:`~pontive.InteractionRequiredError` (connect the account, connect
+    it again, grant a scope, or approve the release) and the client declared
+    URL-mode elicitation, the client is sent ``elicitation/create`` with the
+    link (``mode: "url"``); once it accepts, the tool runs again, once.
+    Otherwise, or when the rerun still needs the user, the tool's result is
+    an error naming the link (:func:`interaction_tool_error`). The tool takes
+    the MCP ``Context``::
+
+        tokens = ProviderTokens(issuer=ISSUER, client_id="sa_…", client_secret=SECRET)
+
+        @server.tool()
+        @paid          # a ToolDecisions map, when the tool is paid: decided once, outside the rerun
+        @elicit_interaction
+        async def next_meeting(ctx: Context) -> str:
+            principal = await require_tool(rs, ctx, "next_meeting")
+            google = await tokens.aget(
+                subject_token=principal.token, app_id="app_…", connection="google", scopes=[CALENDAR]
+            )
+            ...
+
+    :func:`require_tool` inside the tool lets the rerun through without
+    asking again, so a one-call approval is spent once.
+    """
+    ctx_name = _context_parameter(fn)
+    if ctx_name is None:
+        raise ValueError(f"pontive: the tool {fn.__name__!r} takes the MCP Context, to ask the client for input")
+    signature = inspect.signature(fn)
+
+    async def run(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        result = fn(*args, **kwargs)
+        return await result if inspect.isawaitable(result) else result
+
+    @functools.wraps(fn)
+    async def tool(*args: Any, **kwargs: Any) -> Any:
+        ctx = signature.bind(*args, **kwargs).arguments.get(ctx_name)
+        reset = _PASSED.set(set())
+        try:
+            try:
+                return await run(args, kwargs)
+            except InteractionRequiredError as err:
+                first = err
+            if await _elicit_interaction(ctx, first):
+                try:
+                    return await run(args, kwargs)
+                except InteractionRequiredError as again:
+                    first = again
+            raise interaction_tool_error(first) from None
+        finally:
+            _PASSED.reset(reset)
+
+    return typing.cast("F", tool)
 
 
 # --- paid tools (pontive-spec 56 §6.2) ---------------------------------------------------

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from .errors import APPROVAL_REASONS, ApprovalRequest, ApprovalRequiredError
+from .errors import APPROVAL_REASONS, ApprovalRequest, ApprovalRequiredError, approval_error
 
 __all__ = ["ApprovalContext", "call_digest", "canonical_json", "details_digest"]
 
@@ -205,8 +205,9 @@ def approval_request_of(value: Any) -> ApprovalRequest | None:
 def approval_error_of(answer: Any, permission: str, resource: Any = None) -> ApprovalRequiredError | None:
     """
     The :class:`~pontive.ApprovalRequiredError` an AuthZEN answer stands for:
-    ``decision: false`` with an approval reason in its context. None for any
-    other answer.
+    ``decision: false`` with an approval reason in its context, an
+    :class:`~pontive.ApprovalDeniedError` for a denial or an expiry. None for
+    any other answer.
     """
     if not isinstance(answer, dict) or answer.get("decision") is True:
         return None
@@ -215,7 +216,7 @@ def approval_error_of(answer: Any, permission: str, resource: Any = None) -> App
     if not isinstance(reason, str) or reason not in APPROVAL_REASONS:
         return None
     assert isinstance(context, dict)
-    return ApprovalRequiredError(
+    return approval_error(
         reason,
         approval_request_of(context.get("approval_request")),
         retry_after=_int(context.get("retry_after")),

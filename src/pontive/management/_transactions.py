@@ -68,6 +68,7 @@ from ..errors import (
     EntitlementRefusedError,
     InsufficientScopeError,
     TransactionIdRequiredError,
+    approval_error,
 )
 from ..http import AuthResponse
 from ..resource_server import Principal
@@ -488,7 +489,7 @@ def _refusal(decision: Decision, call: _Call) -> Exception:
         authorization = cast("Mapping[str, Any]", decision.get("authorization") or {})
         retry_after = authorization.get("retry_after")
         reason = decision.get("reason") or authorization.get("reason") or "approval_required"
-        err = ApprovalRequiredError(
+        err = approval_error(
             reason,
             approval_request_of(authorization.get("approval_request")),
             retry_after=retry_after if isinstance(retry_after, int) else None,

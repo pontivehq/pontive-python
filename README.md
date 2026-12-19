@@ -25,6 +25,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
 | Which rows of your own copy of your resources someone may see, as SQL | `client.authz.filter`, `ResourceFilter.to_sql`, `pontive.sqlalchemy`, `pontive.django` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
+| A user's Google or Slack token for an agent or an MCP server acting for them | `ProviderTokens`, `pontive.mcp.elicit_interaction` |
 | A paid call: its authorization and its consume or hold in one request | `client.transactions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
 | LLM calls through the `anthropic` and `openai` SDKs, held before and settled from their usage | `pontive.ai.http_client`, `client.ai.from_token(...).bind(...)` |
@@ -559,6 +560,67 @@ approves, and returns the delegated token; a denial (`access_denied`) or expiry
 API's action check, not by holding the token. `start`, `poll`,
 `poll_until_decided` and `cancel` are the steps on their own;
 `client_assertion=` replaces the secret for `private_key_jwt`.
+A provider token's release is asked for by its connection instead,
+`app_id="app_…", connection="google"`, with no `resource` and no
+`details_digest`: the exchange that releases the token spends the approval.
+
+## Provider tokens for agents
+
+A user who connected their Google or Slack account to your app can let your
+agent, or your MCP server, use it for them (pontive-spec 62). The token comes
+from token exchange at the instance's auth domain, within what the admin's
+ceiling on the connection and the user's delegation grant allow:
+
+```python
+from pontive import InteractionRequiredError, ProviderTokens
+
+tokens = ProviderTokens(issuer="https://acme.auth.us.pontive.app", client_id="agt_…", client_secret="…")
+try:
+    google = tokens.get(                       # or await tokens.aget(...)
+        subject_token=delegated_token,         # or delegation_id="dlg_…"; an API's backend: the user's token
+        app_id="app_…",
+        connection="google",
+        scopes=["https://www.googleapis.com/auth/calendar.readonly"],
+        purpose="Read Ann's calendar to prepare tomorrow's meeting",
+    )
+except InteractionRequiredError as err:
+    print(err.reason, err.interaction_uri)     # send the user there, then call again
+# google.access_token, google.scopes (everything the user granted), google.expires_at (None: never expires)
+```
+
+The client's credential decides who asks: an agent (`agt_…`) for a user who
+delegated to it, or a registered API's backend service account (`sa_…`) for
+the user whose token its API received. `InteractionRequiredError` means the
+user must connect the account, connect it again, grant a scope
+(`missing_scopes`), or have the release approved (`approval_required`, with
+`approval_request_id`); its `interaction_uri` is the hosted page where they do
+it. A denied or expired approval raises `ApprovalDeniedError`, any other
+refusal `TokenEndpointError` with its OAuth code.
+
+Releases are cached per client, in memory, for the same user, organization,
+app, connection and scopes: until 60 seconds before the token expires and at
+most 5 minutes, so a revoked delegation is seen within that. Concurrent gets
+share one request. A released token cannot be recalled: it works at the
+provider until it expires, and one with no expiry until the user disconnects.
+The SDK never logs a token, and `repr` leaves it out.
+
+In an MCP server, `pontive.mcp.elicit_interaction` sends the link to a client
+that declared URL-mode elicitation and runs the tool once more; otherwise the
+tool's error names the link (`interaction_tool_error` builds it):
+
+```python
+from pontive.mcp import elicit_interaction, require_tool
+
+@server.tool()
+@elicit_interaction
+async def next_meeting(ctx: Context) -> str:
+    principal = await require_tool(rs, ctx, "next_meeting")
+    google = await tokens.aget(subject_token=principal.token, app_id="app_…", connection="google")
+    ...
+```
+
+The MCP client never sees the provider token. On MCP 2026-07-28 a tool has no
+back channel to elicit on, so there the tool's error names the link.
 
 ## Usage by token
 

@@ -364,6 +364,156 @@ class ApprovalUnavailableError(ApprovalRequiredError):
         super().__init__("approval_unavailable", permission=permission, message=message)
 
 
+class ApprovalDeniedError(ApprovalRequiredError):
+    """
+    The approval is final and refused: the approver denied the request
+    (``approval_denied``), or it expired undecided or unused
+    (``approval_expired``). A retry makes a new request. A check raises it for
+    those two reasons, and :class:`~pontive.ProviderTokens` for a provider
+    token's ``access_denied`` naming them (pontive-spec 62 §8.2). An
+    :class:`ApprovalRequiredError`, so one ``except`` still catches every
+    approval outcome.
+    """
+
+    def __init__(
+        self,
+        reason: str = "approval_denied",
+        request: ApprovalRequest | None = None,
+        *,
+        retry_after: int | None = None,
+        permission: str | None = None,
+        resource: ResourceRef | None = None,
+        message: str | None = None,
+    ) -> None:
+        super().__init__(
+            reason, request, retry_after=retry_after, permission=permission, resource=resource, message=message
+        )
+
+
+#: The approval reasons that end a request for good: :class:`ApprovalDeniedError`'s.
+APPROVAL_DENIED_REASONS = frozenset({"approval_denied", "approval_expired"})
+
+
+def approval_error(
+    reason: str,
+    request: ApprovalRequest | None = None,
+    *,
+    retry_after: int | None = None,
+    permission: str | None = None,
+    resource: ResourceRef | None = None,
+) -> ApprovalRequiredError:
+    """The approval error for ``reason``: an :class:`ApprovalDeniedError` for a denial or an expiry."""
+    cls = ApprovalDeniedError if reason in APPROVAL_DENIED_REASONS else ApprovalRequiredError
+    return cls(reason, request, retry_after=retry_after, permission=permission, resource=resource)
+
+
+# --- provider tokens (pontive-spec 62) ----------------------------------------------
+
+#: Why the user must act before a provider token is released (pontive-spec 62 §7.1).
+INTERACTION_REASONS = frozenset(
+    {"account_not_connected", "reconnect_required", "insufficient_granted_scopes", "approval_required"}
+)
+
+#: Reasons the user fixes on the hosted ``/connect`` page, and what doing so is called.
+_CONNECT_REASONS = {
+    "account_not_connected": "connect it",
+    "reconnect_required": "reconnect it",
+    "insufficient_granted_scopes": "grant them",
+}
+
+
+class InteractionRequiredError(PontiveError):
+    """
+    A provider token the user must act on before it is released
+    (``interaction_required``, pontive-spec 62 §7.1): send them to
+    :attr:`interaction_uri` and call again; the retry needs nothing from this
+    error. :attr:`reason` says why:
+
+    - ``account_not_connected``: they have no account on the connection;
+    - ``reconnect_required``: the provider refused to refresh the token;
+    - ``insufficient_granted_scopes``: they have not granted
+      :attr:`missing_scopes`;
+    - ``approval_required``: a person must approve the release, at the
+      ``/approve`` page of :attr:`approval_request_id`.
+
+    The first three link to the hosted ``/connect`` page; with no link, the
+    connection cannot be connected from one, and the user signs in to the app
+    with that provider instead. The message is the SDK's own, never the
+    token endpoint's ``error_description``.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        app_id: str,
+        connection: str,
+        interaction_uri: str | None = None,
+        missing_scopes: Sequence[str] = (),
+        approval_request_id: str | None = None,
+        status: int = 400,
+    ) -> None:
+        self.reason = reason
+        self.interaction_uri = interaction_uri
+        self.missing_scopes: tuple[str, ...] = tuple(missing_scopes)
+        self.approval_request_id = approval_request_id
+        #: The app and the connection the token was asked for.
+        self.app_id = app_id
+        self.connection = connection
+        #: The token endpoint's HTTP status.
+        self.status = status
+        where = f": the user acts at {interaction_uri}" if interaction_uri else ""
+        super().__init__(f"interaction required ({reason}) before the {connection} token is released{where}")
+
+    @property
+    def code(self) -> str:
+        """The OAuth error code, ``interaction_required``."""
+        return "interaction_required"
+
+    def tool_error_text(self) -> str:
+        """
+        What an MCP tool answers when it cannot elicit the link: which account,
+        what the user must do and where, for the model to tell the user.
+        """
+        conn, uri = self.connection, self.interaction_uri
+        reason = self.reason
+        if reason in _CONNECT_REASONS:
+            if reason == "account_not_connected":
+                first = f"The user has not connected their {conn} account."
+            elif reason == "reconnect_required":
+                first = f"The user's {conn} account must be connected again."
+            else:
+                missing = f" ({', '.join(self.missing_scopes)})" if self.missing_scopes else ""
+                first = f"The user has not granted every {conn} scope this call needs{missing}."
+            if uri:
+                return f"{first} Ask them to open {uri} to {_CONNECT_REASONS[reason]}, then call the tool again."
+            return f"{first} Ask them to sign in to the app with {conn}, then call the tool again."
+        if reason == "approval_required":
+            first = f"Releasing the user's {conn} token needs a person's approval."
+            if uri:
+                return f"{first} Open {uri} to review it, then call the tool again."
+            return f"{first} Call the tool again once it is approved."
+        first = f"The user must act before this call can use their {conn} account ({reason})."
+        if uri:
+            return f"{first} Ask them to open {uri}, then call the tool again."
+        return f"{first} Call the tool again once they have."
+
+    def elicitation_message(self) -> str:
+        """The message of the URL-mode elicitation that sends the user to :attr:`interaction_uri`."""
+        conn = self.connection
+        if self.reason == "account_not_connected":
+            return f"This call needs your {conn} account. Open the page to connect it."
+        if self.reason == "reconnect_required":
+            return f"This call needs your {conn} account connected again. Open the page to reconnect it."
+        if self.reason == "insufficient_granted_scopes":
+            return f"This call needs more access to your {conn} account. Open the page to grant it."
+        if self.reason == "approval_required":
+            return (
+                f"This call needs a person's approval before your {conn} account is used. Open the page to review it."
+            )
+        return f"This call needs you to act before it can use your {conn} account. Open the page to continue."
+
+
 # --- decisions (pontive-spec 56 §6.1) ---------------------------------------------
 
 
