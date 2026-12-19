@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.15](https://github.com/pontivehq/pontive-python/compare/v0.21.14...v0.21.15) (2026-12-19)
+
+
+### Features
+
+* **management:** client.authz.filter() and ResourceFilter, a resource filter as SQL for Postgres, MySQL and SQLite ([cff470e](https://github.com/pontivehq/pontive-python/commit/cff470e6011ab9b58951fefe311d84cb199a13a7))
+
 ## [0.21.14](https://github.com/pontivehq/pontive-python/compare/v0.21.13...v0.21.14) (2026-12-19)
 
 
