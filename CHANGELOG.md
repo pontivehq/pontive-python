@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.13](https://github.com/pontivehq/pontive-python/compare/v0.21.12...v0.21.13) (2026-12-19)
+
+
+### Bug Fixes
+
+* **server_auth:** server mode signs in with the scopes a new app allows, without offline_access ([acbdf73](https://github.com/pontivehq/pontive-python/commit/acbdf73e162bc6caa5dea6e7a17bb24a10ba7871))
+
 ## [0.21.12](https://github.com/pontivehq/pontive-python/compare/v0.21.11...v0.21.12) (2026-12-19)
 
 
