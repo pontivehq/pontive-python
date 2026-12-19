@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.17](https://github.com/pontivehq/pontive-python/compare/v0.21.16...v0.21.17) (2026-12-19)
+
+
+### Bug Fixes
+
+* **server_auth:** the login route forwards invite_token to /authorize ([cafe4d7](https://github.com/pontivehq/pontive-python/commit/cafe4d771a4e732686c13176c9387ac0f635a68d))
+
+
+### Documentation
+
+* describe browser mode without app modes ([2cd3910](https://github.com/pontivehq/pontive-python/commit/2cd3910d69aee6fecf1cbf6327f2e7378e4c5638))
+
 ## [0.21.16](https://github.com/pontivehq/pontive-python/compare/v0.21.15...v0.21.16) (2026-12-19)
 
 
