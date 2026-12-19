@@ -16,6 +16,7 @@ from .._oidc import Oidc
 from .._util import trim_slash
 from ..errors import ConfigurationError
 from ._ai import AI, AsyncAI
+from ._authz import AsyncAuthz, Authz
 from ._core import DEFAULT_TIMEOUT, AsyncCore, CoreConfig, SyncCore
 from ._generated.namespaces import AsyncNamespaces, Namespaces
 from ._transactions import AsyncTransactions, SettleErrorHandler, Transactions
@@ -147,9 +148,11 @@ class Pontive(Namespaces):
     ``client.usage`` and ``client.entitlements`` attribute usage, checks and
     consumes to a verified token (``from_token``), and
     ``client.transactions.require_and_consume`` and ``require_and_hold`` decide a
-    paid call in one request. Usage, settles and releases are sent in the
-    background: :meth:`close` (or leaving ``with Pontive() as client``) sends
-    what is left, as interpreter exit does.
+    paid call in one request. ``client.authz.filter`` gives a
+    :class:`~pontive.management.ResourceFilter`: which rows of your own copy of
+    your resources a subject may see, as SQL. Usage, settles and releases are
+    sent in the background: :meth:`close` (or leaving ``with Pontive() as
+    client``) sends what is left, as interpreter exit does.
     """
 
     #: Usage events, batched; ``from_token`` attributes them to a verified token.
@@ -158,6 +161,9 @@ class Pontive(Namespaces):
     entitlements: Entitlements
     #: A paid call's authorization and entitlement in one request.
     transactions: Transactions
+    #: Authorization on the authz host (pontive-spec 08, 60): the generated AuthZEN decisions and searches,
+    #: and ``filter``, a resource filter for your own copy of your organizations and resources, as SQL.
+    authz: Authz
     #: Metered LLM calls through the provider's own SDK (``pontive.ai``).
     ai: AI
 
@@ -225,6 +231,7 @@ class Pontive(Namespaces):
                 )
             )
         )
+        self.authz = Authz(self._core)
         payer = _SyncPayer(self.billing.entitlements, _Customers())
         on_unavailable = OnUnavailable()
         self.usage = Usage(self.billing.usage, payer, on_usage_error)
@@ -276,6 +283,8 @@ class AsyncPontive(AsyncNamespaces):
     entitlements: AsyncEntitlements
     #: As :attr:`Pontive.transactions`.
     transactions: AsyncTransactions
+    #: As :attr:`Pontive.authz`: ``await client.authz.filter(…)``.
+    authz: AsyncAuthz
     #: As :attr:`Pontive.ai`: its bindings meter ``AsyncAnthropic`` and ``AsyncOpenAI``.
     ai: AsyncAI
 
@@ -317,6 +326,7 @@ class AsyncPontive(AsyncNamespaces):
                 )
             )
         )
+        self.authz = AsyncAuthz(self._core)
         payer = _AsyncPayer(self.billing.entitlements, _Customers())
         on_unavailable = OnUnavailable()
         self.usage = AsyncUsage(self.billing.usage, payer, on_usage_error)

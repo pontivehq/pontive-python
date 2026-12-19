@@ -23,6 +23,7 @@ async one prefixed `a` (`verify_token` / `averify_token`), on the same object.
 | An API or MCP server that accepts Pontive access tokens | `ResourceServer`, and `pontive.fastapi` / `pontive.flask` / `pontive.django` / `pontive.mcp` |
 | A web app whose server signs users in and holds the session | `ServerAuth`, and its middleware for your framework |
 | Permission checks for the caller, delegated or not | `AuthorizationClient` |
+| Which rows of your own copy of your resources someone may see, as SQL | `client.authz.filter`, `ResourceFilter.to_sql` |
 | A person's approval before an agent acts | `ResourceServer` gates, `pontive.mcp.require_tool`, `CibaClient` |
 | A paid call: its authorization and its consume or hold in one request | `client.transactions.require_and_consume`, `require_and_hold`, `pontive.mcp.ToolDecisions` |
 | Usage billed to the caller's Customer, per member, agent and third-party client | `client.usage.from_token`, `client.entitlements.from_token` |
@@ -321,6 +322,78 @@ API of the instance too. A denial is `False`; a refused request raises
 first raises `ApprovalRequiredError` (below); `check_batch` answers it per
 item (`CheckDecision`, falsy, with `.approval`), and `filter_accessible` leaves
 such items out, or keeps them or raises (`on_approval="include"` or `"raise"`).
+
+## Filtering your own tables
+
+When you keep your own copy of your organizations and resources, such as a
+`docs` table or a vector store's chunks, `client.authz.filter()` asks Pontive
+which of them a user, an agent or a service account may see, once, and gives
+it as SQL for your own query (`POST /v1/resource-filters` on the authz host,
+pontive-spec 60):
+
+```python
+from pontive import Pontive
+
+client = Pontive()  # PONTIVE_SECRET_KEY from the environment
+
+f = client.authz.filter({
+    "subject": {"type": "user", "id": user_id},
+    "action": "doc:read",
+    "resource": {"type": "doc"},
+    "context": {
+        "identify_by": {"organizations": "external_id", "resources": "external_id"},  # name rows by your own ids
+        "more_actions": ["doc:update"],                 # up to 5, each a column in `select`
+    },
+})
+
+select, where, params = f.to_sql(
+    dialect="postgres",                                 # or "mysql", "sqlite"
+    paramstyle="format",                                # psycopg's %s; "numeric" for asyncpg's $1
+    columns={"id": "d.id", "organization": "d.org_id", "ancestors": "d.ancestor_ids"},
+    actions={"doc:update": "can_update"},
+)
+cur.execute(f"SELECT d.*, {select} FROM docs d WHERE {where}", params)
+```
+
+Every value is a parameter, `params` in the order of `select` then `where`;
+a Postgres query with its own `$n` parameters first starts ours at
+`param_start`. `paramstyle` is your driver's: `qmark` (`?`: sqlite3, the
+default for SQLite), `format` (`%s`: psycopg, PyMySQL, mysqlclient, aiomysql,
+asyncmy, the default for MySQL) or `numeric` (`$1`: asyncpg). Postgres has no
+default, as `dialect` has none: a default would give another driver's
+placeholders without a word. With `format`, a `%` in your column names is
+written `%%`. On `AsyncPontive`, `await client.authz.filter(…)`. The answer is
+`all`, `none`, or conditions on organizations, subtrees and resources, and the
+helper renders each:
+
+- **The columns it needs.** `id`, the row's Pontive id or `external_id`;
+  `organization`, its organization's; `ancestors`, the ids of the resources
+  above it, root side first (a `text[]` in Postgres, a JSON array in MySQL and
+  SQLite). Where your copy names resources by **external id**, an ancestor is
+  `type:external_id`, such as `folder:12`, because an external id is unique
+  only within its type: a folder `12` and a project `12` are different
+  ancestors. Pontive ids are unique, so they stay bare. A copy that keeps only
+  a parent column gives `parent` and a `hierarchy`
+  (`{"table", "id", "parent", "type"}`) instead, and the helper walks it with a
+  recursive query. A condition whose column you did not give raises
+  `ResourceFilterError`: the helper never admits more than the answer does.
+- **Suspended organizations are excluded for you.** When the answer is
+  everything, it names the suspended organizations and the SQL leaves them
+  out. If you keep each organization's status yourself, ask with
+  `"context": {"exclude_suspended": False}` and exclude them in your own query.
+- **Why a row is shown.** `f.explain({"id": …, "organization": …, "ancestors": […]})`
+  names the entry that admits it, with its roles, or `None`; with an action,
+  that action's filter. Why a row is not shown is `POST /v1/authz/explain`.
+- **Keeping it.** An answer may be kept for its `max-age` (10 s). Pass it
+  back as `previous` and Pontive answers `304` when nothing changed, which
+  gives you the same filter: `client.authz.filter(request, previous=f)`.
+  `ResourceFilter.from_answer(answer)` (from `pontive.management`) reads an
+  answer you fetched some other way.
+
+A filter decides what a list, a search or a retrieval shows. **Opening,
+changing, deleting, sharing or exporting a row, and any tool an agent calls on
+one, takes a live check** (`AuthorizationClient.check`), as a row may have
+changed since the filter was made.
 
 ## Agent approvals
 

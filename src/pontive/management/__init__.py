@@ -31,10 +31,18 @@ reads a version's parameters and billing's record of a template's imports, and
 renders one into a catalog document. ``client.billing.catalog.import_`` takes
 a template by reference in place of its document; an ``effective_at`` that
 would leave a rate series unpriced raises :class:`EffectiveAtBeforeRatesError`.
+
+``client.authz.filter`` asks which rows of a type a subject may act on, for
+your own copy of your organizations and resources (pontive-spec 60), and gives
+a :class:`ResourceFilter`: ``to_sql`` renders it for Postgres, MySQL or SQLite,
+``explain`` says why a row is admitted. :meth:`ResourceFilter.from_answer`
+reads an answer fetched or cached elsewhere. Anything it cannot read or render
+raises :class:`ResourceFilterError`.
 """
 
 from ..errors import AuthorizationRefusedError, CallerError, EntitlementRefusedError
 from ._agents import AgentDefiner, AgentLimitSource, QuantityMode, agent_filter_counts, agent_limits_reached
+from ._authz import AsyncAuthz, Authz, FilterRequest
 from ._client import AsyncPontive, Pontive, secret_key_region
 from ._core import AsyncPage, AsyncPager, RequestOptions, SyncPage
 from ._errors import (
@@ -70,6 +78,22 @@ from ._errors import (
     UnprocessableEntityError,
     UsageDeliveryError,
 )
+from ._resource_filter import (
+    ActionFilter,
+    ExplainRow,
+    Explanation,
+    ResourceFilter,
+    ResourceFilterConditions,
+    ResourceFilterEntry,
+    ResourceFilterError,
+    ResourceFilterErrorCode,
+    ResourceFilterKind,
+    SqlColumns,
+    SqlDialect,
+    SqlFragments,
+    SqlHierarchy,
+    SqlParamstyle,
+)
 from ._transactions import (
     IDEMPOTENCY_KEY_ARGUMENT,
     AsyncDecisionHold,
@@ -104,6 +128,7 @@ __all__ = [
     "IDEMPOTENCY_KEY_ARGUMENT",
     "APIConnectionError",
     "APIError",
+    "ActionFilter",
     "ActorLimitConflictError",
     "ActorLimitFromPlanError",
     "ActorLimitMeasureUnsupportedError",
@@ -113,6 +138,7 @@ __all__ = [
     "ActorLimitTargetInvalidError",
     "AgentDefiner",
     "AgentLimitSource",
+    "AsyncAuthz",
     "AsyncDecisionHold",
     "AsyncEntitlements",
     "AsyncPage",
@@ -126,6 +152,7 @@ __all__ = [
     "AuthenticationError",
     "AuthorizationRefusedError",
     "AuthorizationUnavailableError",
+    "Authz",
     "BadRequestError",
     "CallerError",
     "ConflictError",
@@ -139,6 +166,9 @@ __all__ = [
     "EntitlementRefusedError",
     "EntitlementUnavailableError",
     "Entitlements",
+    "ExplainRow",
+    "Explanation",
+    "FilterRequest",
     "IdempotencyKeyExhaustedError",
     "IdempotencyKeyReusedError",
     "InstalledAgentLimitReachedError",
@@ -152,9 +182,20 @@ __all__ = [
     "QuantityMode",
     "RateLimitError",
     "RequestOptions",
+    "ResourceFilter",
+    "ResourceFilterConditions",
+    "ResourceFilterEntry",
+    "ResourceFilterError",
+    "ResourceFilterErrorCode",
+    "ResourceFilterKind",
     "SettleDeliveryError",
     "SettleErrorHandler",
     "SettleLine",
+    "SqlColumns",
+    "SqlDialect",
+    "SqlFragments",
+    "SqlHierarchy",
+    "SqlParamstyle",
     "SyncPage",
     "TenancyModeB2BError",
     "TokenEntitlements",

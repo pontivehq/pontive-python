@@ -1,0 +1,3974 @@
+{
+  "about": "The resource filter corpus (pontive-spec 60 D13, WP4's design): answers of POST /v1/resource-filters, the options a helper is given, a copy's rows, and what every SDK must do with them. Each SDK keeps a byte-identical copy and pins its SHA-256; each parses every answer, throws on every refusal with its code, gives every explanation, renders every dialect's select, where and params exactly, and runs the SQLite render on the rows. pontive-conformance runs every render on Postgres 16, MySQL 8 and SQLite.",
+  "version": 1,
+  "tables": {
+    "docs": "The rows, aliased d: id, org_id, ancestor_ids (text[] in Postgres, JSON in MySQL and SQLite), parent_id. A row's organization is org_id, its ancestors ancestor_ids, its parent parent_id.",
+    "folders": "The hierarchy table, for cases with a hierarchy: id, parent_id."
+  },
+  "options": "columns and hierarchy as given; actions as [action, column alias] pairs, in order; a render's param_start and expand_lists are Postgres's paramStart and expandLists. A query is SELECT d.id[, select] FROM docs d WHERE where; with param_start n, the caller's own n-1 values come first.",
+  "expect": "admitted: the ids the asked action admits; flags: per column alias, the admitted ids whose column is true; explain and explain_actions: per row id, what explain(row) and explain(row, action) give, row = {id, organization, ancestors}.",
+  "refusals_about": "A refusal with no options and no explain_row is refused by parsing; with options, by rendering for its dialect; with explain_row, by explain (with action if given). error is the code.",
+  "cases": [
+    {
+      "name": "all",
+      "about": "Every row of the type, the instance's own (no organization) included.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "all"
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-0",
+          "doc-1",
+          "doc-12f",
+          "doc-12p",
+          "doc-2",
+          "doc-3",
+          "doc-30",
+          "doc-4",
+          "doc-5",
+          "doc-9"
+        ],
+        "explain": {
+          "doc-0": {
+            "matched": "all"
+          },
+          "doc-1": {
+            "matched": "all"
+          },
+          "doc-2": {
+            "matched": "all"
+          },
+          "doc-3": {
+            "matched": "all"
+          },
+          "doc-4": {
+            "matched": "all"
+          },
+          "doc-5": {
+            "matched": "all"
+          },
+          "doc-9": {
+            "matched": "all"
+          },
+          "doc-12f": {
+            "matched": "all"
+          },
+          "doc-12p": {
+            "matched": "all"
+          },
+          "doc-30": {
+            "matched": "all"
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(1=1)",
+          "params": []
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(1=1)",
+          "params": []
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(1=1)",
+          "params": []
+        }
+      ]
+    },
+    {
+      "name": "all with suspended organizations",
+      "about": "Everything but the rows of the suspended organizations; rows of no organization stay admitted.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "all",
+        "suspended_organizations": [
+          {
+            "type": "org",
+            "external_id": "acct-9"
+          }
+        ]
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-0",
+          "doc-1",
+          "doc-12f",
+          "doc-12p",
+          "doc-2",
+          "doc-3",
+          "doc-30",
+          "doc-4",
+          "doc-5"
+        ],
+        "explain": {
+          "doc-0": {
+            "matched": "all"
+          },
+          "doc-1": {
+            "matched": "all"
+          },
+          "doc-2": {
+            "matched": "all"
+          },
+          "doc-3": {
+            "matched": "all"
+          },
+          "doc-4": {
+            "matched": "all"
+          },
+          "doc-5": {
+            "matched": "all"
+          },
+          "doc-9": null,
+          "doc-12f": {
+            "matched": "all"
+          },
+          "doc-12p": {
+            "matched": "all"
+          },
+          "doc-30": {
+            "matched": "all"
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.org_id IS NULL OR NOT (d.org_id = ANY($1)))",
+          "params": [
+            [
+              "acct-9"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.org_id IS NULL OR d.org_id NOT IN (?))",
+          "params": [
+            "acct-9"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.org_id IS NULL OR d.org_id NOT IN (?))",
+          "params": [
+            "acct-9"
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "param_start": 3,
+          "select": "",
+          "where": "(d.org_id IS NULL OR NOT (d.org_id = ANY($3)))",
+          "params": [
+            [
+              "acct-9"
+            ]
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "expand_lists": true,
+          "select": "",
+          "where": "(d.org_id IS NULL OR d.org_id NOT IN ($1))",
+          "params": [
+            "acct-9"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "none with a reason",
+      "about": "Nothing; reason says why and changes nothing in the SQL.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "none",
+        "reason": "principal_inactive"
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [],
+        "explain": {
+          "doc-0": null,
+          "doc-1": null,
+          "doc-2": null,
+          "doc-3": null,
+          "doc-4": null,
+          "doc-5": null,
+          "doc-9": null,
+          "doc-12f": null,
+          "doc-12p": null,
+          "doc-30": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(1=0)",
+          "params": []
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(1=0)",
+          "params": []
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(1=0)",
+          "params": []
+        }
+      ]
+    },
+    {
+      "name": "an empty conditional",
+      "about": "A conditional with no condition admits nothing.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {}
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [],
+        "explain": {
+          "doc-0": null,
+          "doc-1": null,
+          "doc-2": null,
+          "doc-3": null,
+          "doc-4": null,
+          "doc-5": null,
+          "doc-9": null,
+          "doc-12f": null,
+          "doc-12p": null,
+          "doc-30": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(1=0)",
+          "params": []
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(1=0)",
+          "params": []
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(1=0)",
+          "params": []
+        }
+      ]
+    },
+    {
+      "name": "organizations by external id",
+      "about": "The rows of the organizations named.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [
+            {
+              "type": "org",
+              "external_id": "acct-3",
+              "roles": [
+                "member"
+              ]
+            },
+            {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-12f",
+          "doc-12p",
+          "doc-2",
+          "doc-3",
+          "doc-30",
+          "doc-4",
+          "doc-5"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-2": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-3": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-4": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-5": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-9": null,
+          "doc-12f": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-12p": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "admin"
+              ]
+            }
+          },
+          "doc-30": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-3",
+              "roles": [
+                "member"
+              ]
+            }
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.org_id = ANY($1))",
+          "params": [
+            [
+              "acct-3",
+              "acct-7"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.org_id IN (?, ?))",
+          "params": [
+            "acct-3",
+            "acct-7"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.org_id IN (?, ?))",
+          "params": [
+            "acct-3",
+            "acct-7"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "any organization",
+      "about": "Every row of an organization, none of the instance's own.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "any_organization": true
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-12f",
+          "doc-12p",
+          "doc-2",
+          "doc-3",
+          "doc-30",
+          "doc-4",
+          "doc-5",
+          "doc-9"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "any_organization"
+          },
+          "doc-2": {
+            "matched": "any_organization"
+          },
+          "doc-3": {
+            "matched": "any_organization"
+          },
+          "doc-4": {
+            "matched": "any_organization"
+          },
+          "doc-5": {
+            "matched": "any_organization"
+          },
+          "doc-9": {
+            "matched": "any_organization"
+          },
+          "doc-12f": {
+            "matched": "any_organization"
+          },
+          "doc-12p": {
+            "matched": "any_organization"
+          },
+          "doc-30": {
+            "matched": "any_organization"
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.org_id IS NOT NULL)",
+          "params": []
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.org_id IS NOT NULL)",
+          "params": []
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.org_id IS NOT NULL)",
+          "params": []
+        }
+      ]
+    },
+    {
+      "name": "any organization but the suspended",
+      "about": "Every row of an organization but the suspended ones.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "any_organization": true
+        },
+        "suspended_organizations": [
+          {
+            "type": "org",
+            "external_id": "acct-9"
+          }
+        ]
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-12f",
+          "doc-12p",
+          "doc-2",
+          "doc-3",
+          "doc-30",
+          "doc-4",
+          "doc-5"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "any_organization"
+          },
+          "doc-2": {
+            "matched": "any_organization"
+          },
+          "doc-3": {
+            "matched": "any_organization"
+          },
+          "doc-4": {
+            "matched": "any_organization"
+          },
+          "doc-5": {
+            "matched": "any_organization"
+          },
+          "doc-9": null,
+          "doc-12f": {
+            "matched": "any_organization"
+          },
+          "doc-12p": {
+            "matched": "any_organization"
+          },
+          "doc-30": {
+            "matched": "any_organization"
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "((d.org_id IS NOT NULL AND NOT (d.org_id = ANY($1))))",
+          "params": [
+            [
+              "acct-9"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "((d.org_id IS NOT NULL AND d.org_id NOT IN (?)))",
+          "params": [
+            "acct-9"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "((d.org_id IS NOT NULL AND d.org_id NOT IN (?)))",
+          "params": [
+            "acct-9"
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "param_start": 3,
+          "select": "",
+          "where": "((d.org_id IS NOT NULL AND NOT (d.org_id = ANY($3))))",
+          "params": [
+            [
+              "acct-9"
+            ]
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "expand_lists": true,
+          "select": "",
+          "where": "((d.org_id IS NOT NULL AND d.org_id NOT IN ($1)))",
+          "params": [
+            "acct-9"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a subtree, a resource and two more actions",
+      "about": "Alice (pontive-spec 60 D4, D8): read under folder fin and doc-4; update under fin; delete nothing. The action columns come before the where in params.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        },
+        "actions": [
+          [
+            "doc:update",
+            "can_update"
+          ],
+          [
+            "doc:delete",
+            "can_delete"
+          ]
+        ]
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-2",
+          "doc-3",
+          "doc-4"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-2": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-3": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-4": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          },
+          "doc-5": null,
+          "doc-9": null,
+          "doc-12f": null,
+          "doc-12p": null,
+          "doc-30": null
+        },
+        "flags": {
+          "can_update": [
+            "doc-1",
+            "doc-2",
+            "doc-3"
+          ],
+          "can_delete": []
+        },
+        "explain_actions": {
+          "doc:update": {
+            "doc-0": null,
+            "doc-1": {
+              "matched": "subtree",
+              "entry": {
+                "type": "folder",
+                "external_id": "fin",
+                "include_self": false,
+                "roles": [
+                  "editor"
+                ]
+              }
+            },
+            "doc-2": {
+              "matched": "subtree",
+              "entry": {
+                "type": "folder",
+                "external_id": "fin",
+                "include_self": false,
+                "roles": [
+                  "editor"
+                ]
+              }
+            },
+            "doc-3": {
+              "matched": "subtree",
+              "entry": {
+                "type": "folder",
+                "external_id": "fin",
+                "include_self": false,
+                "roles": [
+                  "editor"
+                ]
+              }
+            },
+            "doc-4": null,
+            "doc-5": null,
+            "doc-9": null,
+            "doc-12f": null,
+            "doc-12p": null,
+            "doc-30": null
+          },
+          "doc:delete": {
+            "doc-0": null,
+            "doc-1": null,
+            "doc-2": null,
+            "doc-3": null,
+            "doc-4": null,
+            "doc-5": null,
+            "doc-9": null,
+            "doc-12f": null,
+            "doc-12p": null,
+            "doc-30": null
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "(d.ancestor_ids && $1::text[]) AS can_update, (1=0) AS can_delete",
+          "where": "(d.ancestor_ids && $2::text[] OR d.id = ANY($3))",
+          "params": [
+            [
+              "folder:fin"
+            ],
+            [
+              "folder:fin"
+            ],
+            [
+              "doc-4"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON))) AS can_update, (1=0) AS can_delete",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "params": [
+            "[\"folder:fin\"]",
+            "[\"folder:fin\"]",
+            "doc-4"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?))) AS can_update, (1=0) AS can_delete",
+          "where": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)) OR d.id IN (?))",
+          "params": [
+            "folder:fin",
+            "folder:fin",
+            "doc-4"
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "param_start": 3,
+          "select": "(d.ancestor_ids && $3::text[]) AS can_update, (1=0) AS can_delete",
+          "where": "(d.ancestor_ids && $4::text[] OR d.id = ANY($5))",
+          "params": [
+            [
+              "folder:fin"
+            ],
+            [
+              "folder:fin"
+            ],
+            [
+              "doc-4"
+            ]
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "expand_lists": true,
+          "select": "(d.ancestor_ids && ARRAY[$1]::text[]) AS can_update, (1=0) AS can_delete",
+          "where": "(d.ancestor_ids && ARRAY[$2]::text[] OR d.id IN ($3))",
+          "params": [
+            "folder:fin",
+            "folder:fin",
+            "doc-4"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a subtree named by external id matches its type only",
+      "about": "Folder 12 and project 12 share an external id: the typed ancestor admits the folder's doc only (D4, amended).",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "12",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-12f"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": null,
+          "doc-2": null,
+          "doc-3": null,
+          "doc-4": null,
+          "doc-5": null,
+          "doc-9": null,
+          "doc-12f": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "12",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-12p": null,
+          "doc-30": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.ancestor_ids && $1::text[])",
+          "params": [
+            [
+              "folder:12"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)))",
+          "params": [
+            "[\"folder:12\"]"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)))",
+          "params": [
+            "folder:12"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "organizations, subtrees and resources together",
+      "about": "Each condition is ORed in, in the answer's order of fields.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [
+            {
+              "type": "org",
+              "external_id": "acct-3"
+            }
+          ],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin-2026",
+              "include_self": false
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-5"
+            },
+            {
+              "type": "doc",
+              "external_id": "doc-12p"
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-12p",
+          "doc-2",
+          "doc-30",
+          "doc-5"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin-2026",
+              "include_self": false
+            }
+          },
+          "doc-2": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin-2026",
+              "include_self": false
+            }
+          },
+          "doc-3": null,
+          "doc-4": null,
+          "doc-5": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "external_id": "doc-5"
+            }
+          },
+          "doc-9": null,
+          "doc-12f": null,
+          "doc-12p": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "external_id": "doc-12p"
+            }
+          },
+          "doc-30": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-3"
+            }
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.org_id = ANY($1) OR d.ancestor_ids && $2::text[] OR d.id = ANY($3))",
+          "params": [
+            [
+              "acct-3"
+            ],
+            [
+              "folder:fin-2026"
+            ],
+            [
+              "doc-5",
+              "doc-12p"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.org_id IN (?) OR JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?, ?))",
+          "params": [
+            "acct-3",
+            "[\"folder:fin-2026\"]",
+            "doc-5",
+            "doc-12p"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.org_id IN (?) OR EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)) OR d.id IN (?, ?))",
+          "params": [
+            "acct-3",
+            "folder:fin-2026",
+            "doc-5",
+            "doc-12p"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "via_descendant grants nothing",
+      "about": "Rows above what is admitted are a list on the filter, never in the SQL.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        },
+        "via_descendant": [
+          {
+            "type": "folder",
+            "external_id": "fin"
+          },
+          {
+            "type": "folder",
+            "external_id": "fin-2026"
+          }
+        ],
+        "missing_external_id": 2
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          },
+          "doc-2": null,
+          "doc-3": null,
+          "doc-4": null,
+          "doc-5": null,
+          "doc-9": null,
+          "doc-12f": null,
+          "doc-12p": null,
+          "doc-30": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.id = ANY($1))",
+          "params": [
+            [
+              "doc-1"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.id IN (?))",
+          "params": [
+            "doc-1"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.id IN (?))",
+          "params": [
+            "doc-1"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "named by Pontive id",
+      "about": "Pontive ids are unique across types, so ancestors are bare ids.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "subtrees": [
+            {
+              "type": "folder",
+              "id": "res_fin",
+              "include_self": false,
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "id": "res_d9"
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "res_d1",
+          "organization": "org_a7",
+          "ancestors": [
+            "org_a7",
+            "res_fin",
+            "res_fin26"
+          ],
+          "parent": "res_fin26"
+        },
+        {
+          "id": "res_d3",
+          "organization": "org_a7",
+          "ancestors": [
+            "org_a7",
+            "res_fin"
+          ],
+          "parent": "res_fin"
+        },
+        {
+          "id": "res_d4",
+          "organization": "org_a7",
+          "ancestors": [
+            "org_a7",
+            "res_mkt"
+          ],
+          "parent": "res_mkt"
+        },
+        {
+          "id": "res_d9",
+          "organization": "org_a9",
+          "ancestors": [
+            "org_a9"
+          ],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "res_d1",
+          "res_d3",
+          "res_d9"
+        ],
+        "explain": {
+          "res_d1": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "id": "res_fin",
+              "include_self": false,
+              "roles": [
+                "viewer"
+              ]
+            }
+          },
+          "res_d3": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "id": "res_fin",
+              "include_self": false,
+              "roles": [
+                "viewer"
+              ]
+            }
+          },
+          "res_d4": null,
+          "res_d9": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "id": "res_d9"
+            }
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.ancestor_ids && $1::text[] OR d.id = ANY($2))",
+          "params": [
+            [
+              "res_fin"
+            ],
+            [
+              "res_d9"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "params": [
+            "[\"res_fin\"]",
+            "res_d9"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?)) OR d.id IN (?))",
+          "params": [
+            "res_fin",
+            "res_d9"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a subtree including itself",
+      "about": "Asked about folders: fin is itself admitted (include_self), mkt only below it.",
+      "resource_type": "folder",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true,
+              "roles": [
+                "owner"
+              ]
+            },
+            {
+              "type": "folder",
+              "external_id": "mkt",
+              "include_self": false,
+              "roles": [
+                "lead"
+              ]
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "fin",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "fin-2026",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "fin-q1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "mkt",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "mkt-eu",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "fin",
+          "fin-2026",
+          "fin-q1",
+          "mkt-eu"
+        ],
+        "explain": {
+          "fin": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true,
+              "roles": [
+                "owner"
+              ]
+            }
+          },
+          "fin-2026": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true,
+              "roles": [
+                "owner"
+              ]
+            }
+          },
+          "fin-q1": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true,
+              "roles": [
+                "owner"
+              ]
+            }
+          },
+          "mkt": null,
+          "mkt-eu": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "mkt",
+              "include_self": false,
+              "roles": [
+                "lead"
+              ]
+            }
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.ancestor_ids && $1::text[] OR d.id = ANY($2))",
+          "params": [
+            [
+              "folder:fin",
+              "folder:mkt"
+            ],
+            [
+              "fin"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "params": [
+            "[\"folder:fin\",\"folder:mkt\"]",
+            "fin"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?, ?)) OR d.id IN (?))",
+          "params": [
+            "folder:fin",
+            "folder:mkt",
+            "fin"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "organizations asked about themselves",
+      "about": "For type org, the organizations themselves: the copy's organization column is the row's own id.",
+      "resource_type": "org",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [
+            {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "member"
+              ]
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id"
+        }
+      },
+      "rows": [
+        {
+          "id": "acct-7",
+          "organization": "acct-7",
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "acct-9",
+          "organization": "acct-9",
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "acct-3",
+          "organization": "acct-3",
+          "ancestors": [],
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "acct-7"
+        ],
+        "explain": {
+          "acct-7": {
+            "matched": "organization",
+            "entry": {
+              "type": "org",
+              "external_id": "acct-7",
+              "roles": [
+                "member"
+              ]
+            }
+          },
+          "acct-9": null,
+          "acct-3": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.org_id = ANY($1))",
+          "params": [
+            [
+              "acct-7"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.org_id IN (?))",
+          "params": [
+            "acct-7"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.org_id IN (?))",
+          "params": [
+            "acct-7"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "only parents: the recursive form",
+      "about": "Alice's filter over a copy that keeps each doc's folder only: the helper walks the folders table.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "parent": "d.parent_id"
+        },
+        "hierarchy": {
+          "table": "folders",
+          "id": "id",
+          "parent": "parent_id",
+          "type": "folder"
+        },
+        "actions": [
+          [
+            "doc:update",
+            "can_update"
+          ]
+        ]
+      },
+      "rows": [
+        {
+          "id": "doc-0",
+          "organization": null,
+          "ancestors": [],
+          "parent": null
+        },
+        {
+          "id": "doc-1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-2",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "doc-3",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "doc-4",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        },
+        {
+          "id": "doc-5",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-9",
+          "organization": "acct-9",
+          "ancestors": [
+            "org:acct-9",
+            "folder:ops"
+          ],
+          "parent": "ops"
+        },
+        {
+          "id": "doc-12f",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:12"
+          ],
+          "parent": "12"
+        },
+        {
+          "id": "doc-12p",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "project:12"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-30",
+          "organization": "acct-3",
+          "ancestors": [
+            "org:acct-3"
+          ],
+          "parent": null
+        }
+      ],
+      "folders": [
+        {
+          "id": "fin",
+          "parent": null
+        },
+        {
+          "id": "fin-2026",
+          "parent": "fin"
+        },
+        {
+          "id": "mkt",
+          "parent": null
+        },
+        {
+          "id": "ops",
+          "parent": null
+        },
+        {
+          "id": "12",
+          "parent": null
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-1",
+          "doc-2",
+          "doc-3",
+          "doc-4"
+        ],
+        "explain": {
+          "doc-0": null,
+          "doc-1": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-2": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-3": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          },
+          "doc-4": {
+            "matched": "resource",
+            "entry": {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          },
+          "doc-5": null,
+          "doc-9": null,
+          "doc-12f": null,
+          "doc-12p": null,
+          "doc-30": null
+        },
+        "flags": {
+          "can_update": [
+            "doc-1",
+            "doc-2",
+            "doc-3"
+          ]
+        },
+        "explain_actions": {
+          "doc:update": {
+            "doc-0": null,
+            "doc-1": {
+              "matched": "subtree",
+              "entry": {
+                "type": "folder",
+                "external_id": "fin",
+                "include_self": false,
+                "roles": [
+                  "editor"
+                ]
+              }
+            },
+            "doc-2": {
+              "matched": "subtree",
+              "entry": {
+                "type": "folder",
+                "external_id": "fin",
+                "include_self": false,
+                "roles": [
+                  "editor"
+                ]
+              }
+            },
+            "doc-3": {
+              "matched": "subtree",
+              "entry": {
+                "type": "folder",
+                "external_id": "fin",
+                "include_self": false,
+                "roles": [
+                  "editor"
+                ]
+              }
+            },
+            "doc-4": null,
+            "doc-5": null,
+            "doc-9": null,
+            "doc-12f": null,
+            "doc-12p": null,
+            "doc-30": null
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($2) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id = ANY($3))",
+          "params": [
+            [
+              "fin"
+            ],
+            [
+              "fin"
+            ],
+            [
+              "doc-4"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN (?))",
+          "params": [
+            "fin",
+            "fin",
+            "doc-4"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN (?))",
+          "params": [
+            "fin",
+            "fin",
+            "doc-4"
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "param_start": 3,
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($3) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($4) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id = ANY($5))",
+          "params": [
+            [
+              "fin"
+            ],
+            [
+              "fin"
+            ],
+            [
+              "doc-4"
+            ]
+          ]
+        },
+        {
+          "dialect": "postgres",
+          "expand_lists": true,
+          "select": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN ($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree)) AS can_update",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN ($2) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN ($3))",
+          "params": [
+            "fin",
+            "fin",
+            "doc-4"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "only parents: a subtree including itself",
+      "about": "Folders asked about folders over the folders table itself.",
+      "resource_type": "folder",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true
+            }
+          ]
+        }
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "parent": "d.parent_id"
+        },
+        "hierarchy": {
+          "table": "folders",
+          "id": "id",
+          "parent": "parent_id",
+          "type": "folder"
+        }
+      },
+      "rows": [
+        {
+          "id": "fin",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "fin-2026",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin"
+          ],
+          "parent": "fin"
+        },
+        {
+          "id": "fin-q1",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:fin",
+            "folder:fin-2026"
+          ],
+          "parent": "fin-2026"
+        },
+        {
+          "id": "mkt",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "mkt-eu",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:mkt"
+          ],
+          "parent": "mkt"
+        }
+      ],
+      "folders": [
+        {
+          "id": "fin",
+          "parent": null
+        },
+        {
+          "id": "fin-2026",
+          "parent": "fin"
+        },
+        {
+          "id": "fin-q1",
+          "parent": "fin-2026"
+        },
+        {
+          "id": "mkt",
+          "parent": null
+        },
+        {
+          "id": "mkt-eu",
+          "parent": "mkt"
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "fin",
+          "fin-2026",
+          "fin-q1"
+        ],
+        "explain": {
+          "fin": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true
+            }
+          },
+          "fin-2026": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true
+            }
+          },
+          "fin-q1": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": true
+            }
+          },
+          "mkt": null,
+          "mkt-eu": null
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id = ANY($1) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id = ANY($2))",
+          "params": [
+            [
+              "fin"
+            ],
+            [
+              "fin"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN (?))",
+          "params": [
+            "fin",
+            "fin"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(d.parent_id IN (WITH RECURSIVE pontive_tree(id) AS (SELECT t.id FROM folders t WHERE t.id IN (?) UNION SELECT t.id FROM folders t JOIN pontive_tree p ON t.parent_id = p.id) SELECT id FROM pontive_tree) OR d.id IN (?))",
+          "params": [
+            "fin",
+            "fin"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "values are parameters",
+      "about": "Quotes, backslashes, a tab, U+2028, non-ASCII and <&> stay parameters; MySQL's JSON parameter is JSON.stringify's: compact, escaping only quotes, backslashes and control characters.",
+      "resource_type": "doc",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "été"
+            },
+            {
+              "type": "folder",
+              "external_id": "x\"y"
+            },
+            {
+              "type": "folder",
+              "external_id": "line sep\ttab\\"
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-é<&>"
+            }
+          ]
+        },
+        "suspended_organizations": []
+      },
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      },
+      "rows": [
+        {
+          "id": "doc-é<&>",
+          "organization": "acct-'7",
+          "ancestors": [
+            "org:acct-'7",
+            "folder:été"
+          ],
+          "parent": "été"
+        },
+        {
+          "id": "doc-plain",
+          "organization": "acct-'7",
+          "ancestors": [
+            "org:acct-'7",
+            "folder:x\"y"
+          ],
+          "parent": "x\"y"
+        },
+        {
+          "id": "doc-other",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7"
+          ],
+          "parent": null
+        },
+        {
+          "id": "doc-sep",
+          "organization": "acct-7",
+          "ancestors": [
+            "org:acct-7",
+            "folder:line sep\ttab\\"
+          ],
+          "parent": "line sep\ttab\\"
+        }
+      ],
+      "expect": {
+        "admitted": [
+          "doc-plain",
+          "doc-sep",
+          "doc-é<&>"
+        ],
+        "explain": {
+          "doc-é<&>": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "été"
+            }
+          },
+          "doc-plain": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "x\"y"
+            }
+          },
+          "doc-other": null,
+          "doc-sep": {
+            "matched": "subtree",
+            "entry": {
+              "type": "folder",
+              "external_id": "line sep\ttab\\"
+            }
+          }
+        }
+      },
+      "renders": [
+        {
+          "dialect": "postgres",
+          "select": "",
+          "where": "(d.ancestor_ids && $1::text[] OR d.id = ANY($2))",
+          "params": [
+            [
+              "folder:été",
+              "folder:x\"y",
+              "folder:line sep\ttab\\"
+            ],
+            [
+              "doc-é<&>"
+            ]
+          ]
+        },
+        {
+          "dialect": "mysql",
+          "select": "",
+          "where": "(JSON_OVERLAPS(d.ancestor_ids, CAST(? AS JSON)) OR d.id IN (?))",
+          "params": [
+            "[\"folder:été\",\"folder:x\\\"y\",\"folder:line sep\\ttab\\\\\"]",
+            "doc-é<&>"
+          ]
+        },
+        {
+          "dialect": "sqlite",
+          "select": "",
+          "where": "(EXISTS (SELECT 1 FROM json_each(d.ancestor_ids) WHERE value IN (?, ?, ?)) OR d.id IN (?))",
+          "params": [
+            "folder:été",
+            "folder:x\"y",
+            "folder:line sep\ttab\\",
+            "doc-é<&>"
+          ]
+        }
+      ]
+    }
+  ],
+  "refusals": [
+    {
+      "name": "an unknown kind",
+      "error": "unknown_kind",
+      "answer": {
+        "kind": "some"
+      }
+    },
+    {
+      "name": "no kind",
+      "error": "invalid_answer",
+      "answer": {
+        "conditions": {}
+      }
+    },
+    {
+      "name": "an unknown field",
+      "error": "unknown_field",
+      "answer": {
+        "kind": "all",
+        "page_token": "x"
+      }
+    },
+    {
+      "name": "an unknown condition",
+      "error": "unknown_field",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "attributes": [
+            {
+              "field": "title"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an unknown entry field",
+      "error": "unknown_field",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "id": "res_1",
+              "expires_at": "2027-01-01"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "include_self off a subtree",
+      "error": "unknown_field",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "id": "res_1",
+              "include_self": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "more_actions inside an action",
+      "error": "unknown_field",
+      "answer": {
+        "kind": "all",
+        "more_actions": {
+          "doc:update": {
+            "kind": "all",
+            "more_actions": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "an entry named both ways",
+      "error": "invalid_answer",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "id": "res_1",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "an entry named neither way",
+      "error": "invalid_answer",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "none with conditions",
+      "error": "invalid_answer",
+      "answer": {
+        "kind": "none",
+        "conditions": {
+          "organizations": [
+            {
+              "type": "org",
+              "external_id": "acct-7"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "all with any_organization",
+      "error": "invalid_answer",
+      "answer": {
+        "kind": "all",
+        "conditions": {
+          "any_organization": true
+        }
+      }
+    },
+    {
+      "name": "a subtree with no ancestors column",
+      "error": "missing_column",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "dialect": "postgres",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id"
+        }
+      }
+    },
+    {
+      "name": "an action's subtree with no ancestors column",
+      "error": "missing_column",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        },
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false
+                }
+              ]
+            }
+          }
+        }
+      },
+      "dialect": "sqlite",
+      "options": {
+        "columns": {
+          "id": "d.id"
+        },
+        "actions": [
+          [
+            "doc:update",
+            "can_update"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "organizations with no organization column",
+      "error": "missing_column",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [
+            {
+              "type": "org",
+              "external_id": "acct-7"
+            }
+          ]
+        }
+      },
+      "dialect": "mysql",
+      "options": {
+        "columns": {
+          "id": "d.id"
+        }
+      }
+    },
+    {
+      "name": "suspended organizations with no organization column",
+      "error": "missing_column",
+      "answer": {
+        "kind": "all",
+        "suspended_organizations": [
+          {
+            "type": "org",
+            "external_id": "acct-9"
+          }
+        ]
+      },
+      "dialect": "postgres",
+      "options": {
+        "columns": {
+          "id": "d.id"
+        }
+      }
+    },
+    {
+      "name": "resources with no id column",
+      "error": "missing_column",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      },
+      "dialect": "sqlite",
+      "options": {
+        "columns": {
+          "organization": "d.org_id"
+        }
+      }
+    },
+    {
+      "name": "an action not asked",
+      "error": "unknown_action",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "dialect": "postgres",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        },
+        "actions": [
+          [
+            "doc:share",
+            "can_share"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "an unknown dialect",
+      "error": "invalid_option",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      },
+      "dialect": "oracle",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        }
+      }
+    },
+    {
+      "name": "param_start off Postgres",
+      "error": "invalid_option",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      },
+      "dialect": "mysql",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids"
+        },
+        "param_start": 3
+      }
+    },
+    {
+      "name": "an unknown column",
+      "error": "invalid_option",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      },
+      "dialect": "postgres",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "title": "d.title"
+        }
+      }
+    },
+    {
+      "name": "a parent with no hierarchy",
+      "error": "invalid_option",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      },
+      "dialect": "postgres",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "parent": "d.parent_id"
+        }
+      }
+    },
+    {
+      "name": "ancestors and a hierarchy",
+      "error": "invalid_option",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-1"
+            }
+          ]
+        }
+      },
+      "dialect": "postgres",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "ancestors": "d.ancestor_ids",
+          "parent": "d.parent_id"
+        },
+        "hierarchy": {
+          "table": "folders",
+          "id": "id",
+          "parent": "parent_id",
+          "type": "folder"
+        }
+      }
+    },
+    {
+      "name": "a subtree of a type the hierarchy does not hold",
+      "error": "unmapped_type",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "subtrees": [
+            {
+              "type": "project",
+              "external_id": "12",
+              "include_self": false
+            }
+          ]
+        }
+      },
+      "dialect": "sqlite",
+      "options": {
+        "columns": {
+          "id": "d.id",
+          "organization": "d.org_id",
+          "parent": "d.parent_id"
+        },
+        "hierarchy": {
+          "table": "folders",
+          "id": "id",
+          "parent": "parent_id",
+          "type": "folder"
+        }
+      }
+    },
+    {
+      "name": "explain with no ancestors",
+      "error": "missing_column",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "explain_row": {
+        "id": "doc-1",
+        "organization": "acct-7"
+      }
+    },
+    {
+      "name": "explain for an action not asked",
+      "error": "unknown_action",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "explain_row": {
+        "id": "doc-1",
+        "organization": "acct-7",
+        "ancestors": [
+          "org:acct-7",
+          "folder:fin",
+          "folder:fin-2026"
+        ],
+        "parent": "fin-2026"
+      },
+      "action": "doc:share"
+    },
+    {
+      "name": "explain with ancestors as text",
+      "error": "invalid_option",
+      "answer": {
+        "kind": "conditional",
+        "conditions": {
+          "organizations": [],
+          "subtrees": [
+            {
+              "type": "folder",
+              "external_id": "fin",
+              "include_self": false,
+              "roles": [
+                "editor"
+              ]
+            }
+          ],
+          "resources": [
+            {
+              "type": "doc",
+              "external_id": "doc-4",
+              "roles": [
+                "viewer"
+              ]
+            }
+          ],
+          "any_organization": false
+        },
+        "suspended_organizations": [],
+        "via_descendant": [],
+        "missing_external_id": 0,
+        "more_actions": {
+          "doc:update": {
+            "kind": "conditional",
+            "conditions": {
+              "subtrees": [
+                {
+                  "type": "folder",
+                  "external_id": "fin",
+                  "include_self": false,
+                  "roles": [
+                    "editor"
+                  ]
+                }
+              ]
+            }
+          },
+          "doc:delete": {
+            "kind": "none"
+          }
+        }
+      },
+      "explain_row": {
+        "id": "doc-1",
+        "organization": "acct-7",
+        "ancestors": "[\"org:acct-7\",\"folder:fin\"]"
+      }
+    }
+  ]
+}
