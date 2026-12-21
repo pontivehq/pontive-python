@@ -342,7 +342,7 @@
       "exchanges": [
         {
           "request": {"method": "POST", "path": "/v1/transactions/authorize", "body": {"token": "eyJhbGciOiJSUzI1NiJ9.delegated-alice-research.sig", "audience": "https://api.acme.com/mcp", "permission": "invoice_pay", "resource": {"type": "invoice", "id": "res_inv42"}, "mode": "consume", "feature": "ai_credits", "quantity": "12", "transaction_id": "mcp_s81Hq2:17", "call_digest": "sha256:8f3f84e4732367e663a7e32da4c46790aca0afed4bee670bc4bb386f8d6ebf31"}},
-          "response": {"status": 503, "body": {"error": {"type": "internal_error", "code": "authorization_unavailable", "message": "identity-svc did not answer"}}}
+          "response": {"status": 503, "body": {"error": {"type": "internal_error", "code": "authorization_unavailable", "message": "iam-svc did not answer"}}}
         }
       ],
       "background": [],

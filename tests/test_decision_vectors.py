@@ -255,7 +255,7 @@ def test_the_file_is_the_shared_one() -> None:
     import hashlib
 
     assert hashlib.sha256(FILE.read_bytes()).hexdigest() == (
-        "65b7956aee82592e70bc35b31ac2a9ae4a860a2fae38965fea6f7641a5d2da17"
+        "ef44c7cf602200756167442265a7745d0905bf91bcf82fdbb793bc474f567d80"
     )
     assert set(SHARED["kinds"]) == set(KINDS)
     assert {v["call"] for v in VECTORS} == {"require_and_consume", "require_and_hold", "mcp_tool_call"}
