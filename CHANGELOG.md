@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.22](https://github.com/pontivehq/pontive-python/compare/v0.21.21...v0.21.22) (2026-12-22)
+
+
+### Documentation
+
+* regenerate from management-api@5ab47470 ([2654fc5](https://github.com/pontivehq/pontive-python/commit/2654fc505f13fa65d9c8358b462fcde323383e79))
+* regenerate from the renamed API documents ([3a31e9a](https://github.com/pontivehq/pontive-python/commit/3a31e9af0bb24b408b9cf628f0210ad8a5d6a55a))
+
 ## [0.21.21](https://github.com/pontivehq/pontive-python/compare/v0.21.20...v0.21.21) (2026-12-19)
 
 
