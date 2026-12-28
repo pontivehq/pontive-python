@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.21.22](https://github.com/pontivehq/pontive-python/compare/v0.21.21...v0.21.22) (2026-12-28)
+
+
+### Bug Fixes
+
+* **management:** regenerate from management-api v1.180.36, a plan change's preview ([3ab0138](https://github.com/pontivehq/pontive-python/commit/3ab01388094372b1bcd3640e2807545b3e200b11))
+* **management:** regenerate from management-api, a product priced as a share of an amount ([8c9b9bf](https://github.com/pontivehq/pontive-python/commit/8c9b9bf307d7b22b4f3ef4ac3ee64cb22aef8c69))
+
+
+### Documentation
+
+* regenerate from management-api@5ab47470 ([2654fc5](https://github.com/pontivehq/pontive-python/commit/2654fc505f13fa65d9c8358b462fcde323383e79))
+* regenerate from the renamed API documents ([3a31e9a](https://github.com/pontivehq/pontive-python/commit/3a31e9af0bb24b408b9cf628f0210ad8a5d6a55a))
+
 ## [0.21.21](https://github.com/pontivehq/pontive-python/compare/v0.21.20...v0.21.21) (2026-12-19)
 
 
